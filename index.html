@@ -1,0 +1,1794 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><script data-bard-client-injected="true">
+  document.addEventListener('input', (event) => {
+    if (event.target && (event.target.isContentEditable || event.target.hasAttribute('contenteditable'))) {
+      const clonedDoc = document.cloneNode(true);
+      const injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
+      injectedScripts.forEach(el => el.remove());
+      window.parent.postMessage({
+        type: 'inlineEdit',
+        html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
+      }, '*');
+    }
+  });
+</script><script data-bard-client-injected="true">(function(){'use strict';window.addEventListener("message",a=>{a.data&&a.data.type==="SUPPLEMENTAL_DATA_UPDATE"&&window.dispatchEvent(new CustomEvent("supplementaldataupdate",{detail:a.data.data}))});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const SCROLL_KEYS = new Set([
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+    ' ', 'Spacebar', 'PageUp', 'PageDown', 'Home', 'End',
+  ]);
+  const HORIZONTAL_KEYS = new Set(['ArrowLeft', 'ArrowRight']);
+
+  function isTextEntryTarget(target) {
+    if (!target) return false;
+    const tagName = target.tagName;
+    return tagName === 'INPUT' || tagName === 'TEXTAREA' ||
+        tagName === 'SELECT' || target.isContentEditable === true;
+  }
+
+  // An element absorbs the key only if it both overflows on the axis being
+  // scrolled and is configured to scroll on that axis. The cheap dimension
+  // test runs first because getComputedStyle forces a style recalc, and this
+  // runs on every keypress. Each axis is read from its own longhand: the
+  // 'overflow' shorthand serializes as two values when the axes differ, which
+  // is the common 'overflow-x: hidden; overflow-y: auto' pane.
+  function canScroll(node, horizontal) {
+    const overflows = horizontal ? node.scrollWidth > node.clientWidth
+                                 : node.scrollHeight > node.clientHeight;
+    if (!overflows) return false;
+    const style = window.getComputedStyle(node);
+    const overflow = horizontal ? style.overflowX : style.overflowY;
+    return overflow === 'auto' || overflow === 'scroll';
+  }
+
+  // Walks up from the event target so nested scrollers keep their behavior.
+  // <body> is included because pages that pin the root height make it the
+  // scroll container.
+  function hasScrollableAncestor(target, horizontal) {
+    let node = target;
+    while (node && node !== document.documentElement) {
+      if (canScroll(node, horizontal)) return true;
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  function rootCanScroll(horizontal) {
+    const scroller = document.scrollingElement || document.documentElement;
+    if (!scroller) return false;
+    // Tolerate a pixel of rounding so subpixel layouts do not look scrollable.
+    return horizontal ? scroller.scrollWidth > window.innerWidth + 1
+                      : scroller.scrollHeight > window.innerHeight + 1;
+  }
+
+  window.addEventListener('keydown', function(event) {
+    if (!SCROLL_KEYS.has(event.key)) return;
+    if (event.defaultPrevented) return;
+    // Alt and Meta turn arrows into browser history navigation, and Ctrl is
+    // reserved for shortcuts, so none of them are scroll intent.
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+
+    const target = event.target;
+    if (isTextEntryTarget(target)) return;
+
+    // Anything that can still absorb the scroll gets to keep it.
+    const horizontal = HORIZONTAL_KEYS.has(event.key);
+    if (rootCanScroll(horizontal)) return;
+    if (hasScrollableAncestor(target, horizontal)) return;
+
+    event.preventDefault();
+  }, {capture: true, passive: false});
+})();</script><script data-bard-client-injected="true">
+let realOriginalGetUserMedia = null;
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  realOriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+}
+
+(function() {
+  if (navigator.mediaDevices && navigator.mediaDevices.__proto__) {
+    try {
+      Object.defineProperty(navigator.mediaDevices.__proto__, 'getUserMedia', {
+        get: function() {
+          return undefined; // Or throw an error
+        },
+        configurable: false
+      });
+    } catch (error) {
+      console.error("Error defining prototype getter:", error);
+    }
+  }
+})();
+
+(function() {
+  const pendingMediaResolvers = {};
+  let nextMediaPromiseId = 0;
+
+  function requestMediaPermissions(constraints) {
+    const mediaPromiseId = nextMediaPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingMediaResolvers[mediaPromiseId] = (granted) => {
+        delete pendingMediaResolvers[mediaPromiseId];
+        resolve(granted);
+      };
+    });
+
+    window.parent.postMessage({
+      type: 'requestMediaPermission',
+      constraints: constraints,
+      promiseId: mediaPromiseId,
+    }, '*');
+
+    return promise;
+  }
+
+  let originalGetUserMedia = realOriginalGetUserMedia;
+
+  function interceptGetUserMedia() {
+    if (navigator.mediaDevices) {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: function(constraints) {
+          return requestMediaPermissions(constraints).then((granted) => {
+            if (granted) {
+              if (originalGetUserMedia) {
+                return originalGetUserMedia(constraints);
+              } else {
+                throw new Error("Original getUserMedia not available.");
+              }
+            } else {
+              throw new DOMException('Permission denied', 'NotAllowedError');
+            }
+          });
+        },
+        writable: false,
+        configurable: false
+      });
+    }
+  }
+
+  interceptGetUserMedia();
+
+  const observer = new MutationObserver(function(mutationsList, observer) {
+    for (const mutation of mutationsList) {
+      if (mutation.type === 'reconfigured' && mutation.name === 'getUserMedia' && mutation.object === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'attributes' && mutation.attributeName === 'getUserMedia' && mutation.target === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'childList' && mutation.addedNodes) {
+        mutation.addedNodes.forEach(node => {
+          if (node === navigator.mediaDevices) {
+            interceptGetUserMedia();
+          }
+        });
+      }
+    }
+  });
+
+  function interceptSpeechRecognition() {
+    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
+      return;
+    }
+
+    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const SpeechRecognitionWrapper = function(...args) {
+      const recognizer = new OriginalSpeechRecognition(...args);
+      const originalStart = recognizer.start.bind(recognizer);
+
+      recognizer.start = function() {
+        requestMediaPermissions({ audio: true }).then(granted => {
+          if (granted) {
+            originalStart();
+          } else {
+            const errorEvent = new SpeechRecognitionErrorEvent('error');
+            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
+            recognizer.dispatchEvent(errorEvent);
+          }
+        });
+      };
+
+      return recognizer;
+    };
+
+    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
+    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
+
+    if (window.SpeechRecognition) {
+      window.SpeechRecognition = SpeechRecognitionWrapper;
+    }
+    if (window.webkitSpeechRecognition) {
+      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
+    }
+  }
+
+  interceptSpeechRecognition();
+
+  window.addEventListener('message', function(event) {
+    if (event.data) {
+      if (event.data.type === 'resolveMediaPermission') {
+        const { promiseId, granted } = event.data;
+        if (pendingMediaResolvers[promiseId]) {
+          pendingMediaResolvers[promiseId](granted);
+        }
+      }
+    }
+  });
+
+})();</script><script ws-interception-config="{&quot;parentOrigin&quot;:&quot;https://gemini.google.com&quot;,&quot;proxiedDomains&quot;:[]}" data-bard-client-injected="true">(function(){'use strict';var u=typeof Object.defineProperties=="function"?Object.defineProperty:function(b,d,e){if(b==Array.prototype||b==Object.prototype)return b;b[d]=e.value;return b};function v(b){b=["object"==typeof globalThis&&globalThis,b,"object"==typeof window&&window,"object"==typeof self&&self,"object"==typeof global&&global];for(var d=0;d<b.length;++d){var e=b[d];if(e&&e.Math==Math)return e}throw Error("Cannot find global object");}var w=v(this);
+function y(b,d){if(d)a:{var e=w;b=b.split(".");for(var h=0;h<b.length-1;h++){var k=b[h];if(!(k in e))break a;e=e[k]}b=b[b.length-1];h=e[b];d=d(h);d!=h&&d!=null&&u(e,b,{configurable:!0,writable:!0,value:d})}}function z(b){function d(h){return b.next(h)}function e(h){return b.throw(h)}return new Promise(function(h,k){function m(n){n.done?h(n.value):Promise.resolve(n.value).then(d,e).then(m,k)}m(b.next())})}y("globalThis",function(b){return b||w});/*
+
+ Copyright The Closure Library Authors.
+ SPDX-License-Identifier: Apache-2.0
+*/
+function A(b,d){function e(){}e.prototype=d.prototype;b.i=d.prototype;b.prototype=new e;b.prototype.constructor=b;b.h=function(h,k,m){for(var n=Array(arguments.length-2),p=2;p<arguments.length;p++)n[p-2]=arguments[p];return d.prototype[k].apply(h,n)}};function B(b,d,e="*"){function h(a){if(typeof a==="string")return F.encode(a).buffer;if(a instanceof ArrayBuffer)return a.slice(0);if(ArrayBuffer.isView(a))return a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength);throw Error("Invalid data type");}function k(a){a=h(a);var f={type:"send",data:new Uint8Array(a)},g;(g=r)==null||g.postMessage(f,[a])}function m(){if(!r)throw Error("Data port not captured yet.");r.onmessage=a=>{if(a.data.type==="message"){a=new MessageEvent("message",{data:G.decode(a.data.data)});
+let f;(f=c.onmessage)==null||f.call(c,a);c.dispatchEvent(a)}}}function n(){if(!t)throw Error("Control port not captured yet.");t.onmessage=a=>{switch(a.data.type){case "open":l=1;var f=new Event("open"),g;(g=c.onopen)==null||g.call(c,f);c.dispatchEvent(f);q.forEach(H=>{k(H)});q=[];break;case "close":g=a.data;l=3;g=new CloseEvent("close",{code:g.code,reason:g.reason,wasClean:g.wasClean});(f=c.onclose)==null||f.call(c,g);c.dispatchEvent(g);break;case "error":l=3;f=new Event("error");let x;(x=c.onerror)==
+null||x.call(c,f);c.dispatchEvent(f)}}}function p(a){return z(function*(){var f=new MessageChannel;t=f.port1;var g=new MessageChannel;r=g.port1;n();m();window.parent.postMessage({type:"websocket_open",portOrdering:["control","data"],url:b,protocols:a||[],connectionId:I},e,[f.port2,g.port2])}())}var c=Reflect.construct(EventTarget,[],new.target);c.CONNECTING=0;c.OPEN=1;c.CLOSING=2;c.CLOSED=3;c.url=b;c.binaryType="arraybuffer";c.protocol="";c.extensions="";var l=0,t=null,r=null,q=[],F=new TextEncoder,
+G=new TextDecoder;c.onopen=null;c.onmessage=null;c.onclose=null;c.onerror=null;Object.defineProperty(c,"readyState",{get:()=>l,enumerable:!0,configurable:!0});Object.defineProperty(c,"bufferedAmount",{get:()=>{var a=0;q.forEach(f=>{a+=typeof f==="string"?f.length:f.byteLength});return a},enumerable:!0,configurable:!0});var I=function(){var a;return((a=globalThis.crypto)==null?0:a.randomUUID)?globalThis.crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,f=>{var g=Math.random()*
+16|0;return(f==="x"?g:g&3|8).toString(16)})}();c.send=a=>{if(l===1)a instanceof Blob?a.arrayBuffer().then(f=>{k(f)}):k(a);else if(l===0)if(typeof a==="string")q.push(a);else if(a instanceof ArrayBuffer||ArrayBuffer.isView(a))q.push(h(a));else throw Error("Sending Blob is not supported before the connection is open.");else console.debug("WebSocket send called in CLOSING or CLOSED state; ignored.")};c.close=(a=1E3,f="")=>{if(l!==2&&l!==3){l=2;a={type:"close",code:a,reason:f,wasClean:a===1E3};var g;
+(g=t)==null||g.postMessage(a)}};Promise.resolve().then(()=>p(d));return c}A(B,EventTarget);var C=document.currentScript,D=C==null?void 0:C.getAttribute("ws-interception-config");if(!D)throw Error("WebSocket Interceptor: Missing ws-interception-config attribute in the script tag.");var E=JSON.parse(D);if(!E.parentOrigin||typeof E.parentOrigin!=="string")throw Error("WebSocket Interceptor: Invalid parentOrigin in ws-interception-config");
+(function(b){var d=Object.getOwnPropertyDescriptor(window,"WebSocket");if(!d||d.writable||d.configurable)d=Object.assign(function(e,h){try{let k=(new URL(e)).hostname;if(b.proxiedDomains.some(m=>k===m||k.endsWith(`.${m}`)))return new B(e,h,b.parentOrigin)}catch(k){throw window.parent.postMessage({type:"websocket_blocked",url:e,reason:"blocked_invalid_url"},b.parentOrigin),new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");}window.parent.postMessage({type:"websocket_blocked",
+url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");},{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3}),Object.defineProperty(window,"WebSocket",{value:d,writable:!1,configurable:!1})})({proxiedDomains:E.proxiedDomains||[],parentOrigin:E.parentOrigin});}).call(this);
+</script><script data-bard-client-injected="true">((function(modelInformation) {
+  const originalFetch = window.fetch;
+  // TODO: b/421908508 - Move these out of the script and match all generative AI model calls.
+  let googleLlmBaseApiUrls = [
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':streamGenerateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageEditModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageTransformModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.ttsModelName + ':generateContent',
+  ];
+  modelInformation.deprecatedTextModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+    );
+  });
+  modelInformation.deprecatedImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predict',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predictLongRunning',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedGenerateImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedImageTransformModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+
+  const pendingFetchResolvers = {};
+  let nextPromiseId = 0;
+
+  function handleStringInput(input, optionsArgument) {
+    const actualUrl = input;
+    const fetchCallArgs = [actualUrl, optionsArgument];
+    const effectiveOptions = optionsArgument || {};
+    const bodyForApiKeyCheck = effectiveOptions.body;
+    const bodyForPostMessage = effectiveOptions.body;
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  function handleRequestInput(input, optionsArgument) {
+    const actualUrl = input.url;
+    const fetchCallArgs = [input, optionsArgument];
+    const effectiveOptions = { method: input.method, headers: new Headers(input.headers) };
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (optionsArgument) {
+      if (optionsArgument.method) effectiveOptions.method = optionsArgument.method;
+      if (optionsArgument.headers) effectiveOptions.headers = new Headers(optionsArgument.headers);
+      if ('body' in optionsArgument) {
+        bodyForApiKeyCheck = optionsArgument.body;
+        bodyForPostMessage = optionsArgument.body;
+      } else {
+        bodyForApiKeyCheck = undefined;
+        bodyForPostMessage = input.body;
+      }
+    } else {
+      bodyForApiKeyCheck = undefined;
+      bodyForPostMessage = input.body;
+    }
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  window.fetch = function(input, optionsArgument) {
+    let actualUrl;
+    let fetchCallArgs;
+    let effectiveOptions = {};
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (typeof input === 'string') {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleStringInput(input, optionsArgument));
+    } else if (input instanceof Request) {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleRequestInput(input, optionsArgument));
+    } else {
+      return originalFetch.apply(window, [input, optionsArgument]);
+    }
+
+    effectiveOptions.method = effectiveOptions.method || 'GET';
+    if (!effectiveOptions.headers) {
+      effectiveOptions.headers = new Headers();
+    }
+
+
+    if (typeof actualUrl === 'string' && googleLlmBaseApiUrls.some((url) => actualUrl.startsWith(url))) {
+      let apiKeyIsNull = true;
+
+      const regex = new RegExp("models/([^:]+)");
+      const modelNameMatch = actualUrl.match(regex);
+      const modelName = modelNameMatch ? modelNameMatch[1] : 'unspecified';
+
+
+      try {
+        const urlObject = new URL(actualUrl);  // Use URL object for robust parsing
+        const apiKeyParam = urlObject.searchParams.get('key');
+        if (apiKeyParam) {
+          apiKeyIsNull = false;
+        }
+      } catch (e) {
+        // Continue checks even if URL parsing fails
+      }
+
+      if (apiKeyIsNull && effectiveOptions.headers) {
+        const h = new Headers(effectiveOptions.headers);
+        const apiKeyHeaderValue = h.get('X-API-Key') || h.get('x-api-key');
+        if (apiKeyHeaderValue) {
+          apiKeyIsNull = false;
+          return originalFetch.apply(window, fetchCallArgs);
+        }
+      }
+
+      if (apiKeyIsNull && effectiveOptions.method && ['POST', 'PUT', 'PATCH'].includes(effectiveOptions.method.toUpperCase()) && typeof bodyForApiKeyCheck === 'string') {
+        try {
+          const bodyData = JSON.parse(bodyForApiKeyCheck);
+          if (bodyData && bodyData.apiKey) {
+            apiKeyIsNull = false;
+            return originalFetch.apply(window, fetchCallArgs);
+          }
+        } catch (e) {
+          // Ignore JSON parsing errors
+        }
+      }
+
+      if(apiKeyIsNull) {
+        const promiseId = nextPromiseId++;
+        const promise = new Promise((resolve) => {
+          pendingFetchResolvers[promiseId] = (resolvedResponse) => {
+            delete pendingFetchResolvers[promiseId];
+            resolve(resolvedResponse);
+          };
+        });
+
+        let serializedBodyForPostMessage;
+        if (typeof bodyForPostMessage === 'string' || bodyForPostMessage == null) {
+            serializedBodyForPostMessage = bodyForPostMessage;
+        } else if (bodyForPostMessage instanceof ReadableStream) {
+            serializedBodyForPostMessage = null;
+        } else {
+            try {
+                serializedBodyForPostMessage = JSON.stringify(bodyForPostMessage);
+            } catch (e) {
+                serializedBodyForPostMessage = null;
+            }
+        }
+
+        const messageOptions = {
+            method: effectiveOptions.method,
+            headers: Object.fromEntries(new Headers(effectiveOptions.headers).entries()),
+            body: serializedBodyForPostMessage
+        };
+
+        window.parent.postMessage({
+          type: 'requestFetch',
+          url: actualUrl,
+          modelName: modelName,
+          options: messageOptions,
+          promiseId: promiseId,
+        }, '*');
+
+        return promise;
+      }
+      return originalFetch.apply(window, fetchCallArgs);
+    }
+    return originalFetch.apply(window, fetchCallArgs);
+  };
+
+  window.addEventListener('message', function(event) {
+    if (event.data && event.data.type === 'resolveFetch') {
+      const { promiseId, response } = event.data;
+      if (pendingFetchResolvers[promiseId]) {
+        try {
+          const reconstructedResponse = new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: new Headers(response.headers),
+          });
+          pendingFetchResolvers[promiseId](reconstructedResponse);
+        } catch (error) {
+          pendingFetchResolvers[promiseId](new Response(null, { status: 500, statusText: "Interceptor Response Reconstruction Error" }));
+        }
+      }
+    }
+  });
+
+}))({"textModelName":"gemini-3.5-flash-lite","imageModelName":"imagen-4.0-generate-001","imageEditModelName":"gemini-3.1-flash-image","imageTransformModelName":"gemini-3-pro-image","videoModelName":"veo-2.0-generate-001","ttsModelName":"gemini-2.5-flash-preview-tts","deprecatedTextModelNames":["gemini-2.0-flash","gemini-2.5-flash","gemini-2.5-flash-preview-04-17","gemini-2.5-flash-preview-05-20","gemini-2.5-flash-preview-09-2025","gemini-3-flash-preview","gemini-3.8-flash"],"deprecatedImageModelNames":["imagen-3.0-generate-001","imagen-3.0-generate-002"],"deprecatedGenerateImageModelNames":["gemini-2.5-flash-image-preview","gemini-2.5-flash-image","gemini-3.1-flash-image-preview"],"deprecatedImageTransformModelNames":["gemini-3-pro-image-preview-11-2025"]})</script><script data-bard-client-injected="true">(function() {
+  const OVERLAY_SELECTOR =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
+
+  function isVisibleOverlay(element) {
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility === 'hidden') {
+      return false;
+    }
+    for (let cur = element; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    const candidates = document.querySelectorAll(OVERLAY_SELECTOR);
+    for (let i = 0; i < candidates.length; i++) {
+      if (isVisibleOverlay(candidates[i])) {
+        return true;
+      }
+    }
+    try {
+      if (document.querySelector('[popover]:popover-open')) {
+        return true;
+      }
+    } catch (e) {
+      // Ignore engines that do not support :popover-open.
+    }
+    return false;
+  }
+
+  function isNonEmptySearchInput(target) {
+    return (
+      Boolean(target) &&
+      target.tagName === 'INPUT' &&
+      typeof target.type === 'string' &&
+      target.type.toLowerCase() === 'search' &&
+      typeof target.value === 'string' &&
+      target.value.length > 0
+    );
+  }
+
+  function shouldIgnoreEscape(event) {
+    return (
+      event.key !== 'Escape' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.repeat ||
+      event.keyCode === 229 ||
+      isNonEmptySearchInput(event.target)
+    );
+  }
+
+  let shouldIgnoreCaptureState = false;
+
+  window.addEventListener(
+    'keydown',
+    function(event) {
+      if (event.key === 'Escape') {
+        shouldIgnoreCaptureState =
+          hasOpenOverlay() || isNonEmptySearchInput(event.target);
+      }
+    },
+    {capture: true},
+  );
+
+  window.addEventListener('keydown', function(event) {
+    if (
+      shouldIgnoreEscape(event) ||
+      event.defaultPrevented ||
+      shouldIgnoreCaptureState
+    ) {
+      return;
+    }
+    const wasBlockedOnCapture = shouldIgnoreCaptureState;
+    queueMicrotask(function() {
+      if (event.defaultPrevented || wasBlockedOnCapture) {
+        return;
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({'type': 'escapeKey'}, '*');
+      }
+    });
+  });
+})();</script><script data-bard-client-injected="true">(function() {
+  function normalizeSlug(str) {
+    try {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^p{L}p{N}s_-]/gu, '')
+        .replace(/s+/g, '-');
+    } catch (e) {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9s_-]/g, '')
+        .replace(/s+/g, '-');
+    }
+  }
+
+  function findTargetElement(hash) {
+    if (!hash || hash === '#') {
+      return null;
+    }
+    const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
+    let decodedId = rawId;
+    try {
+      decodedId = decodeURIComponent(rawId);
+    } catch (e) {
+      // Ignore URI malformed errors.
+    }
+
+    // 1. Direct ID match (raw and decoded).
+    let target = document.getElementById(rawId) || document.getElementById(decodedId);
+    if (target) {
+      return target;
+    }
+
+    // 2. Name attribute match (<a name="...">).
+    try {
+      if (typeof CSS !== 'undefined' && CSS.escape) {
+        target =
+          document.querySelector('[name="' + CSS.escape(rawId) + '"]') ||
+          document.querySelector('[name="' + CSS.escape(decodedId) + '"]');
+      } else {
+        const namedElements = document.getElementsByName(rawId);
+        if (namedElements && namedElements.length > 0) {
+          return namedElements[0];
+        }
+      }
+    } catch (e) {
+      // Ignore querySelector syntax errors.
+    }
+    if (target) {
+      return target;
+    }
+
+    // 3. Match heading text by slug (for Markdown TOCs where headings lack explicit IDs).
+    const targetSlug = normalizeSlug(decodedId);
+    if (targetSlug) {
+      for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+        if (normalizeSlug(heading.textContent || '') === targetSlug) {
+          return heading;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  document.addEventListener('click', function(event) {
+    const target = event.target;
+    const anchor = target && typeof target.closest === 'function' ? target.closest('a') : null;
+    if (!anchor) {
+      return;
+    }
+
+    const href = anchor.getAttribute('href');
+    if (
+      !href ||
+      href.trim().toLowerCase().startsWith('javascript:') ||
+      anchor.hasAttribute('download')
+    ) {
+      return;
+    }
+
+    // Check if the link is an in-page hash / anchor link.
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      const targetElement = findTargetElement(href);
+      if (targetElement) {
+        targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }
+      return;
+    }
+
+    // Check if the URL has the same origin/pathname but with a hash.
+    try {
+      const url = new URL(anchor.href, window.location.href);
+      if (
+        url.hash &&
+        url.origin === window.location.origin &&
+        url.pathname === window.location.pathname
+      ) {
+        event.preventDefault();
+        const targetElement = findTargetElement(url.hash);
+        if (targetElement) {
+          targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+        }
+        return;
+      }
+    } catch (e) {
+      // Fall through if URL parsing fails.
+    }
+
+    // For all external or full navigation links, prevent iframe-level navigation
+    // (which breaks in AGSA WebView or sandboxed iframes) and ensure they open
+    // safely in a new tab/window.
+    if (anchor.target !== '_blank') {
+      event.preventDefault();
+      window.open(anchor.href, '_blank', 'noopener,noreferrer');
+    }
+  }, {capture: true});
+})();</script><script data-bard-client-injected="true">(function(){'use strict';function a(){window.parent.postMessage({type:"interaction"},"*")}window.addEventListener("click",a,{capture:!0,passive:!0});window.addEventListener("touchstart",a,{capture:!0,passive:!0});window.addEventListener("keydown",a,{capture:!0,passive:!0});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+
+    /**
+   * Normalizes an error event or a promise rejection reason into a structured error object.
+   * @param {*} errorEventOrReason The error object or reason.
+   * @return {object} Structured error data { message, name, stack }.
+   */
+  function getErrorObject(errorEventOrReason) {
+    if (errorEventOrReason instanceof Error) {
+      return {
+        message: errorEventOrReason.message,
+        name: errorEventOrReason.name,
+        stack: errorEventOrReason.stack,
+      };
+    }
+    // Fallback for non-Error objects.
+    try {
+      return {
+        message: JSON.stringify(errorEventOrReason),
+        name: 'UnknownErrorType',
+        stack: null,
+      };
+    } catch (e) {
+      return {
+        message: String(errorEventOrReason),
+        name: 'UnknownErrorTypeNonStringifiable',
+        stack: null,
+      };
+    }
+  }
+
+  /**
+   * Converts an array of arguments (from log/error) into a single string.
+   * Handles Error objects specially to include their message and stack.
+   * @param {Array<*>} args - Arguments passed to console methods.
+   * @return {string} A string representation of the arguments.
+   */
+  function stringifyArgs(args) {
+    return args
+      .map((arg) => {
+        if (arg instanceof Error) {
+          const {message, stack} = arg;
+          return `Error: ${message}${stack ? ('\nStack: ' + stack) : ''}`;
+        }
+        if (typeof arg === 'object' && arg !== null) {
+          try {
+            return JSON.stringify(arg);
+          } catch (error) {
+            return '[Circular Object]';
+          }
+        } else {
+          return String(arg);
+        }
+      })
+      .join(' ');
+  }
+
+  console.log = function(...args) {
+    const logString = stringifyArgs(args);
+    window.parent.postMessage({ type: 'log', message: logString }, '*');
+    originalConsoleLog.apply(console, args);
+  };
+
+  console.error = function(...args) {
+    let errorData;
+    if (args.length > 0 && args[0] instanceof Error) {
+      const err = args[0];
+      // If the first arg is an Error, capture its details.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        ...getErrorObject(err),
+        rawArgsString: stringifyArgs(args.slice(1)),
+        timestamp: new Date().toISOString(),
+      };
+    } else {
+      // If not an Error object, treat all args as a general error message.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        message: stringifyArgs(args),
+        name: 'ConsoleLoggedError',
+        stack: null,
+        timestamp: new Date().toISOString(),
+      };
+    }
+    window.parent.postMessage(errorData, '*');
+    originalConsoleError.apply(console, args);
+  };
+
+  // Listen for global unhandled synchronous errors.
+  window.addEventListener('error', function(event) {
+    const errorDetails = event.error ? getErrorObject(event.error) : {
+      message: event.message,
+      name: 'GlobalError',
+      stack: null,
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno,
+    };
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'global',
+      ...errorDetails,
+      message: errorDetails.message || event.message,
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+  // Listen for unhandled promise rejections (asynchronous errors).
+  window.addEventListener('unhandledrejection', function(event) {
+    const errorDetails = getErrorObject(event.reason);
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'unhandledrejection',
+      ...errorDetails,
+      message: errorDetails.message || 'Unhandled Promise Rejection',
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+})();</script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SAP ABAP 開發與實戰完整統整學習筆記</title>
+  <!-- 載入 Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- 載入 Google Fonts: Inter 與 JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;family=Noto+Sans+TC:wght@400;500;700&amp;display=swap" rel="stylesheet">
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            sap: {
+              blue: '#0A6ED1',
+              dark: '#0854A0',
+              navy: '#1D2D3E',
+              light: '#EBF5FE',
+              bg: '#F5F6F7',
+              border: '#D9E0E6'
+            }
+          },
+          fontFamily: {
+            sans: ['"Inter"', '"Noto Sans TC"', 'sans-serif'],
+            mono: ['"JetBrains Mono"', 'monospace']
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    /* 自訂捲軸與平滑捲動 */
+    html { scroll-behavior: smooth; }
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: #F1F5F9; }
+    ::-webkit-scrollbar-thumb { background: #CBD5E1; border-radius: 4px; }
+    ::-webkit-scrollbar-thumb:hover { background: #94A3B8; }
+    .abap-kw { color: #569CD6; font-weight: 500; }
+    .abap-str { color: #CE9178; }
+    .abap-cmt { color: #6A9955; font-style: italic; }
+    .abap-fn { color: #DCDCAA; }
+    .abap-var { color: #9CDCFE; }
+  </style>
+<style>*, ::before, ::after{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }::backdrop{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }/* ! tailwindcss v3.4.17 | MIT License | https://tailwindcss.com */*,::after,::before{box-sizing:border-box;border-width:0;border-style:solid;border-color:#e5e7eb}::after,::before{--tw-content:''}:host,html{line-height:1.5;-webkit-text-size-adjust:100%;-moz-tab-size:4;tab-size:4;font-family:"Inter", "Noto Sans TC", sans-serif;font-feature-settings:normal;font-variation-settings:normal;-webkit-tap-highlight-color:transparent}body{margin:0;line-height:inherit}hr{height:0;color:inherit;border-top-width:1px}abbr:where([title]){-webkit-text-decoration:underline dotted;text-decoration:underline dotted}h1,h2,h3,h4,h5,h6{font-size:inherit;font-weight:inherit}a{color:inherit;text-decoration:inherit}b,strong{font-weight:bolder}code,kbd,pre,samp{font-family:"JetBrains Mono", monospace;font-feature-settings:normal;font-variation-settings:normal;font-size:1em}small{font-size:80%}sub,sup{font-size:75%;line-height:0;position:relative;vertical-align:baseline}sub{bottom:-.25em}sup{top:-.5em}table{text-indent:0;border-color:inherit;border-collapse:collapse}button,input,optgroup,select,textarea{font-family:inherit;font-feature-settings:inherit;font-variation-settings:inherit;font-size:100%;font-weight:inherit;line-height:inherit;letter-spacing:inherit;color:inherit;margin:0;padding:0}button,select{text-transform:none}button,input:where([type=button]),input:where([type=reset]),input:where([type=submit]){-webkit-appearance:button;background-color:transparent;background-image:none}:-moz-focusring{outline:auto}:-moz-ui-invalid{box-shadow:none}progress{vertical-align:baseline}::-webkit-inner-spin-button,::-webkit-outer-spin-button{height:auto}[type=search]{-webkit-appearance:textfield;outline-offset:-2px}::-webkit-search-decoration{-webkit-appearance:none}::-webkit-file-upload-button{-webkit-appearance:button;font:inherit}summary{display:list-item}blockquote,dd,dl,figure,h1,h2,h3,h4,h5,h6,hr,p,pre{margin:0}fieldset{margin:0;padding:0}legend{padding:0}menu,ol,ul{list-style:none;margin:0;padding:0}dialog{padding:0}textarea{resize:vertical}input::placeholder,textarea::placeholder{opacity:1;color:#9ca3af}[role=button],button{cursor:pointer}:disabled{cursor:default}audio,canvas,embed,iframe,img,object,svg,video{display:block;vertical-align:middle}img,video{max-width:100%;height:auto}[hidden]:where(:not([hidden=until-found])){display:none}.fixed{position:fixed}.absolute{position:absolute}.relative{position:relative}.sticky{position:sticky}.bottom-5{bottom:1.25rem}.left-3{left:0.75rem}.right-2\.5{right:0.625rem}.right-5{right:1.25rem}.top-0{top:0px}.top-2\.5{top:0.625rem}.z-40{z-index:40}.z-50{z-index:50}.mx-auto{margin-left:auto;margin-right:auto}.my-4{margin-top:1rem;margin-bottom:1rem}.mb-1{margin-bottom:0.25rem}.mb-2{margin-bottom:0.5rem}.mb-3{margin-bottom:0.75rem}.mb-4{margin-bottom:1rem}.mt-0\.5{margin-top:0.125rem}.mt-1{margin-top:0.25rem}.mt-1\.5{margin-top:0.375rem}.mt-12{margin-top:3rem}.mt-2{margin-top:0.5rem}.mt-3{margin-top:0.75rem}.mt-8{margin-top:2rem}.block{display:block}.flex{display:flex}.grid{display:grid}.hidden{display:none}.h-2\.5{height:0.625rem}.h-4{height:1rem}.h-5{height:1.25rem}.max-h-\[520px\]{max-height:520px}.w-2{width:0.5rem}.w-2\.5{width:0.625rem}.w-32{width:8rem}.w-36{width:9rem}.w-4{width:1rem}.w-full{width:100%}.max-w-7xl{max-width:80rem}.flex-1{flex:1 1 0%}.shrink-0{flex-shrink:0}.border-collapse{border-collapse:collapse}.list-inside{list-style-position:inside}.list-decimal{list-style-type:decimal}.grid-cols-1{grid-template-columns:repeat(1, minmax(0, 1fr))}.flex-col{flex-direction:column}.flex-wrap{flex-wrap:wrap}.items-start{align-items:flex-start}.items-center{align-items:center}.items-stretch{align-items:stretch}.justify-between{justify-content:space-between}.gap-1{gap:0.25rem}.gap-1\.5{gap:0.375rem}.gap-2{gap:0.5rem}.gap-2\.5{gap:0.625rem}.gap-3{gap:0.75rem}.gap-4{gap:1rem}.gap-5{gap:1.25rem}.gap-6{gap:1.5rem}.space-y-1 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.25rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.25rem * var(--tw-space-y-reverse))}.space-y-1\.5 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.375rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.375rem * var(--tw-space-y-reverse))}.space-y-10 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(2.5rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(2.5rem * var(--tw-space-y-reverse))}.space-y-2 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.5rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.5rem * var(--tw-space-y-reverse))}.space-y-2\.5 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.625rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.625rem * var(--tw-space-y-reverse))}.space-y-4 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(1rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(1rem * var(--tw-space-y-reverse))}.space-y-6 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(1.5rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(1.5rem * var(--tw-space-y-reverse))}.divide-y > :not([hidden]) ~ :not([hidden]){--tw-divide-y-reverse:0;border-top-width:calc(1px * calc(1 - var(--tw-divide-y-reverse)));border-bottom-width:calc(1px * var(--tw-divide-y-reverse))}.divide-slate-100 > :not([hidden]) ~ :not([hidden]){--tw-divide-opacity:1;border-color:rgb(241 245 249 / var(--tw-divide-opacity, 1))}.self-start{align-self:flex-start}.overflow-hidden{overflow:hidden}.overflow-x-auto{overflow-x:auto}.overflow-y-auto{overflow-y:auto}.whitespace-nowrap{white-space:nowrap}.rounded{border-radius:0.25rem}.rounded-full{border-radius:9999px}.rounded-lg{border-radius:0.5rem}.rounded-xl{border-radius:0.75rem}.rounded-t-lg{border-top-left-radius:0.5rem;border-top-right-radius:0.5rem}.border{border-width:1px}.border-x{border-left-width:1px;border-right-width:1px}.border-y{border-top-width:1px;border-bottom-width:1px}.border-b{border-bottom-width:1px}.border-t{border-top-width:1px}.border-amber-200{--tw-border-opacity:1;border-color:rgb(253 230 138 / var(--tw-border-opacity, 1))}.border-amber-300{--tw-border-opacity:1;border-color:rgb(252 211 77 / var(--tw-border-opacity, 1))}.border-blue-200{--tw-border-opacity:1;border-color:rgb(191 219 254 / var(--tw-border-opacity, 1))}.border-blue-400\/30{border-color:rgb(96 165 250 / 0.3)}.border-blue-400\/40{border-color:rgb(96 165 250 / 0.4)}.border-emerald-200{--tw-border-opacity:1;border-color:rgb(167 243 208 / var(--tw-border-opacity, 1))}.border-red-200{--tw-border-opacity:1;border-color:rgb(254 202 202 / var(--tw-border-opacity, 1))}.border-sap-border{--tw-border-opacity:1;border-color:rgb(217 224 230 / var(--tw-border-opacity, 1))}.border-slate-200{--tw-border-opacity:1;border-color:rgb(226 232 240 / var(--tw-border-opacity, 1))}.border-slate-600{--tw-border-opacity:1;border-color:rgb(71 85 105 / var(--tw-border-opacity, 1))}.border-slate-700{--tw-border-opacity:1;border-color:rgb(51 65 85 / var(--tw-border-opacity, 1))}.bg-\[\#1E1E1E\]{--tw-bg-opacity:1;background-color:rgb(30 30 30 / var(--tw-bg-opacity, 1))}.bg-amber-100{--tw-bg-opacity:1;background-color:rgb(254 243 199 / var(--tw-bg-opacity, 1))}.bg-amber-50{--tw-bg-opacity:1;background-color:rgb(255 251 235 / var(--tw-bg-opacity, 1))}.bg-blue-100{--tw-bg-opacity:1;background-color:rgb(219 234 254 / var(--tw-bg-opacity, 1))}.bg-blue-50{--tw-bg-opacity:1;background-color:rgb(239 246 255 / var(--tw-bg-opacity, 1))}.bg-blue-50\/30{background-color:rgb(239 246 255 / 0.3)}.bg-blue-50\/40{background-color:rgb(239 246 255 / 0.4)}.bg-blue-50\/70{background-color:rgb(239 246 255 / 0.7)}.bg-emerald-100{--tw-bg-opacity:1;background-color:rgb(209 250 229 / var(--tw-bg-opacity, 1))}.bg-emerald-400{--tw-bg-opacity:1;background-color:rgb(52 211 153 / var(--tw-bg-opacity, 1))}.bg-emerald-50{--tw-bg-opacity:1;background-color:rgb(236 253 245 / var(--tw-bg-opacity, 1))}.bg-red-100{--tw-bg-opacity:1;background-color:rgb(254 226 226 / var(--tw-bg-opacity, 1))}.bg-red-50{--tw-bg-opacity:1;background-color:rgb(254 242 242 / var(--tw-bg-opacity, 1))}.bg-sap-bg{--tw-bg-opacity:1;background-color:rgb(245 246 247 / var(--tw-bg-opacity, 1))}.bg-sap-blue{--tw-bg-opacity:1;background-color:rgb(10 110 209 / var(--tw-bg-opacity, 1))}.bg-sap-light{--tw-bg-opacity:1;background-color:rgb(235 245 254 / var(--tw-bg-opacity, 1))}.bg-sap-navy{--tw-bg-opacity:1;background-color:rgb(29 45 62 / var(--tw-bg-opacity, 1))}.bg-slate-100{--tw-bg-opacity:1;background-color:rgb(241 245 249 / var(--tw-bg-opacity, 1))}.bg-slate-200{--tw-bg-opacity:1;background-color:rgb(226 232 240 / var(--tw-bg-opacity, 1))}.bg-slate-50{--tw-bg-opacity:1;background-color:rgb(248 250 252 / var(--tw-bg-opacity, 1))}.bg-slate-50\/50{background-color:rgb(248 250 252 / 0.5)}.bg-slate-800{--tw-bg-opacity:1;background-color:rgb(30 41 59 / var(--tw-bg-opacity, 1))}.bg-slate-800\/90{background-color:rgb(30 41 59 / 0.9)}.bg-slate-900{--tw-bg-opacity:1;background-color:rgb(15 23 42 / var(--tw-bg-opacity, 1))}.bg-white{--tw-bg-opacity:1;background-color:rgb(255 255 255 / var(--tw-bg-opacity, 1))}.p-2{padding:0.5rem}.p-3\.5{padding:0.875rem}.p-4{padding:1rem}.p-5{padding:1.25rem}.p-8{padding:2rem}.px-1{padding-left:0.25rem;padding-right:0.25rem}.px-1\.5{padding-left:0.375rem;padding-right:0.375rem}.px-2{padding-left:0.5rem;padding-right:0.5rem}.px-2\.5{padding-left:0.625rem;padding-right:0.625rem}.px-3{padding-left:0.75rem;padding-right:0.75rem}.px-3\.5{padding-left:0.875rem;padding-right:0.875rem}.px-4{padding-left:1rem;padding-right:1rem}.py-0\.5{padding-top:0.125rem;padding-bottom:0.125rem}.py-1{padding-top:0.25rem;padding-bottom:0.25rem}.py-1\.5{padding-top:0.375rem;padding-bottom:0.375rem}.py-2{padding-top:0.5rem;padding-bottom:0.5rem}.py-2\.5{padding-top:0.625rem;padding-bottom:0.625rem}.py-3{padding-top:0.75rem;padding-bottom:0.75rem}.py-3\.5{padding-top:0.875rem;padding-bottom:0.875rem}.py-6{padding-top:1.5rem;padding-bottom:1.5rem}.py-8{padding-top:2rem;padding-bottom:2rem}.pb-2{padding-bottom:0.5rem}.pb-3{padding-bottom:0.75rem}.pl-9{padding-left:2.25rem}.pr-8{padding-right:2rem}.pt-3{padding-top:0.75rem}.text-left{text-align:left}.text-center{text-align:center}.font-mono{font-family:"JetBrains Mono", monospace}.font-sans{font-family:"Inter", "Noto Sans TC", sans-serif}.text-\[11px\]{font-size:11px}.text-base{font-size:1rem;line-height:1.5rem}.text-lg{font-size:1.125rem;line-height:1.75rem}.text-sm{font-size:0.875rem;line-height:1.25rem}.text-xl{font-size:1.25rem;line-height:1.75rem}.text-xs{font-size:0.75rem;line-height:1rem}.font-bold{font-weight:700}.font-medium{font-weight:500}.font-semibold{font-weight:600}.uppercase{text-transform:uppercase}.leading-relaxed{line-height:1.625}.tracking-tight{letter-spacing:-0.025em}.tracking-wider{letter-spacing:0.05em}.text-amber-700{--tw-text-opacity:1;color:rgb(180 83 9 / var(--tw-text-opacity, 1))}.text-amber-800{--tw-text-opacity:1;color:rgb(146 64 14 / var(--tw-text-opacity, 1))}.text-emerald-400{--tw-text-opacity:1;color:rgb(52 211 153 / var(--tw-text-opacity, 1))}.text-emerald-700{--tw-text-opacity:1;color:rgb(4 120 87 / var(--tw-text-opacity, 1))}.text-emerald-800{--tw-text-opacity:1;color:rgb(6 95 70 / var(--tw-text-opacity, 1))}.text-purple-700{--tw-text-opacity:1;color:rgb(126 34 206 / var(--tw-text-opacity, 1))}.text-red-600{--tw-text-opacity:1;color:rgb(220 38 38 / var(--tw-text-opacity, 1))}.text-red-700{--tw-text-opacity:1;color:rgb(185 28 28 / var(--tw-text-opacity, 1))}.text-sap-blue{--tw-text-opacity:1;color:rgb(10 110 209 / var(--tw-text-opacity, 1))}.text-slate-100{--tw-text-opacity:1;color:rgb(241 245 249 / var(--tw-text-opacity, 1))}.text-slate-300{--tw-text-opacity:1;color:rgb(203 213 225 / var(--tw-text-opacity, 1))}.text-slate-400{--tw-text-opacity:1;color:rgb(148 163 184 / var(--tw-text-opacity, 1))}.text-slate-500{--tw-text-opacity:1;color:rgb(100 116 139 / var(--tw-text-opacity, 1))}.text-slate-600{--tw-text-opacity:1;color:rgb(71 85 105 / var(--tw-text-opacity, 1))}.text-slate-700{--tw-text-opacity:1;color:rgb(51 65 85 / var(--tw-text-opacity, 1))}.text-slate-800{--tw-text-opacity:1;color:rgb(30 41 59 / var(--tw-text-opacity, 1))}.text-slate-900{--tw-text-opacity:1;color:rgb(15 23 42 / var(--tw-text-opacity, 1))}.text-white{--tw-text-opacity:1;color:rgb(255 255 255 / var(--tw-text-opacity, 1))}.antialiased{-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}.placeholder-slate-400::placeholder{--tw-placeholder-opacity:1;color:rgb(148 163 184 / var(--tw-placeholder-opacity, 1))}.shadow{--tw-shadow:0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 1px 3px 0 var(--tw-shadow-color), 0 1px 2px -1px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-inner{--tw-shadow:inset 0 2px 4px 0 rgb(0 0 0 / 0.05);--tw-shadow-colored:inset 0 2px 4px 0 var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-lg{--tw-shadow:0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 10px 15px -3px var(--tw-shadow-color), 0 4px 6px -4px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-md{--tw-shadow:0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 4px 6px -1px var(--tw-shadow-color), 0 2px 4px -2px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-sm{--tw-shadow:0 1px 2px 0 rgb(0 0 0 / 0.05);--tw-shadow-colored:0 1px 2px 0 var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.transition{transition-property:color, background-color, border-color, fill, stroke, opacity, box-shadow, transform, filter, -webkit-text-decoration-color, -webkit-backdrop-filter;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, filter, backdrop-filter;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, filter, backdrop-filter, -webkit-text-decoration-color, -webkit-backdrop-filter;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.transition-all{transition-property:all;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.duration-300{transition-duration:300ms}.selection\:bg-sap-blue *::selection{--tw-bg-opacity:1;background-color:rgb(10 110 209 / var(--tw-bg-opacity, 1))}.selection\:text-white *::selection{--tw-text-opacity:1;color:rgb(255 255 255 / var(--tw-text-opacity, 1))}.selection\:bg-sap-blue::selection{--tw-bg-opacity:1;background-color:rgb(10 110 209 / var(--tw-bg-opacity, 1))}.selection\:text-white::selection{--tw-text-opacity:1;color:rgb(255 255 255 / var(--tw-text-opacity, 1))}.hover\:border-sap-blue\/50:hover{border-color:rgb(10 110 209 / 0.5)}.hover\:bg-blue-50\/40:hover{background-color:rgb(239 246 255 / 0.4)}.hover\:bg-sap-dark:hover{--tw-bg-opacity:1;background-color:rgb(8 84 160 / var(--tw-bg-opacity, 1))}.hover\:bg-slate-100:hover{--tw-bg-opacity:1;background-color:rgb(241 245 249 / var(--tw-bg-opacity, 1))}.hover\:bg-slate-200\/70:hover{background-color:rgb(226 232 240 / 0.7)}.hover\:bg-slate-700:hover{--tw-bg-opacity:1;background-color:rgb(51 65 85 / var(--tw-bg-opacity, 1))}.hover\:text-white:hover{--tw-text-opacity:1;color:rgb(255 255 255 / var(--tw-text-opacity, 1))}.hover\:underline:hover{-webkit-text-decoration-line:underline;text-decoration-line:underline}.focus\:border-transparent:focus{border-color:transparent}.focus\:outline-none:focus{outline:2px solid transparent;outline-offset:2px}.focus\:ring-2:focus{--tw-ring-offset-shadow:var(--tw-ring-inset) 0 0 0 var(--tw-ring-offset-width) var(--tw-ring-offset-color);--tw-ring-shadow:var(--tw-ring-inset) 0 0 0 calc(2px + var(--tw-ring-offset-width)) var(--tw-ring-color);box-shadow:var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow, 0 0 #0000)}.focus\:ring-sap-blue:focus{--tw-ring-opacity:1;--tw-ring-color:rgb(10 110 209 / var(--tw-ring-opacity, 1))}@media (min-width: 640px){.sm\:block{display:block}.sm\:inline{display:inline}.sm\:flex-row{flex-direction:row}.sm\:items-center{align-items:center}.sm\:gap-2{gap:0.5rem}.sm\:self-center{align-self:center}.sm\:p-5{padding:1.25rem}.sm\:px-6{padding-left:1.5rem;padding-right:1.5rem}.sm\:text-2xl{font-size:1.5rem;line-height:2rem}.sm\:text-sm{font-size:0.875rem;line-height:1.25rem}.sm\:text-xl{font-size:1.25rem;line-height:1.75rem}}@media (min-width: 768px){.md\:col-span-2{grid-column:span 2 / span 2}.md\:w-72{width:18rem}.md\:w-auto{width:auto}.md\:grid-cols-2{grid-template-columns:repeat(2, minmax(0, 1fr))}.md\:grid-cols-3{grid-template-columns:repeat(3, minmax(0, 1fr))}.md\:flex-row{flex-direction:row}.md\:items-center{align-items:center}.md\:justify-between{justify-content:space-between}}@media (min-width: 1024px){.lg\:grid-cols-2{grid-template-columns:repeat(2, minmax(0, 1fr))}.lg\:px-8{padding-left:2rem;padding-right:2rem}}</style></head>
+<body class="bg-sap-bg text-slate-800 font-sans antialiased selection:bg-sap-blue selection:text-white">
+
+  <!-- 頂部導覽列 (SAP Fiori Shell Bar 風格) -->
+  <header class="sticky top-0 z-40 bg-sap-navy text-white shadow-md border-b border-slate-700">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3.5 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <!-- SAP 風格徽章圖示 -->
+        <div class="bg-sap-blue px-2.5 py-1.5 rounded-lg font-bold tracking-wider text-sm shadow-inner border border-blue-400/30 flex items-center gap-1.5">
+          <svg class="w-4 h-4 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4"></path>
+          </svg>
+          <span>SAP ABAP</span>
+        </div>
+        <div>
+          <h1 class="text-lg sm:text-xl font-bold tracking-tight text-white">SAP ABAP 開發與實戰完整統整學習筆記</h1>
+          <p class="text-xs text-slate-300 hidden sm:block">S/4HANA ABAP 語法 ・ 核心資料表關聯 ・ ALV 與 Excel 批次匯入 ・ 除錯 SOP</p>
+        </div>
+      </div>
+
+      <!-- 搜尋框與下載網頁按鈕 -->
+      <div class="flex items-center gap-2.5 w-full md:w-auto">
+        <div class="relative flex-1 md:w-72">
+          <input type="text" id="searchInput" placeholder="搜尋 T-Code、資料表、錯誤訊息..." class="w-full pl-9 pr-8 py-2 text-sm bg-slate-800/90 text-white placeholder-slate-400 border border-slate-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-sap-blue focus:border-transparent transition">
+          <svg class="w-4 h-4 text-slate-400 absolute left-3 top-2.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path>
+          </svg>
+          <button id="clearSearchBtn" onclick="clearSearch()" class="hidden absolute right-2.5 top-2.5 text-slate-400 hover:text-white text-xs">✕</button>
+        </div>
+        <button onclick="downloadSelfHTML()" title="下載此完整單頁 HTML 檔案，可直接上傳 GitHub Pages" class="shrink-0 bg-sap-blue hover:bg-sap-dark text-white text-xs sm:text-sm font-medium px-3.5 py-2 rounded-lg shadow transition flex items-center gap-1.5 border border-blue-400/40">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path>
+          </svg>
+          <span>下載 index.html</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- 分類快速導覽頁籤列 -->
+    <nav class="bg-white text-slate-600 border-b border-sap-border overflow-x-auto">
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex items-center gap-1 sm:gap-2 py-2 text-xs sm:text-sm font-medium whitespace-nowrap">
+        <button onclick="filterCategory('all', this)" class="cat-btn active px-3.5 py-1.5 rounded-lg bg-sap-blue text-white transition">全部總覽</button>
+        <button onclick="filterCategory('sec-concepts', this)" class="cat-btn px-3.5 py-1.5 rounded-lg hover:bg-slate-100 transition">一、核心觀念與 T-Code</button>
+        <button onclick="filterCategory('sec-tables', this)" class="cat-btn px-3.5 py-1.5 rounded-lg hover:bg-slate-100 transition">二、核心資料表與關聯</button>
+        <button onclick="filterCategory('sec-projects', this)" class="cat-btn px-3.5 py-1.5 rounded-lg hover:bg-slate-100 transition">三、實戰專案與完整程式碼</button>
+        <button onclick="filterCategory('sec-sop', this)" class="cat-btn px-3.5 py-1.5 rounded-lg hover:bg-slate-100 transition">四、實戰踩坑與除錯 SOP</button>
+        <button onclick="filterCategory('sec-deploy', this)" class="cat-btn px-3.5 py-1.5 rounded-lg hover:bg-slate-100 transition">五、GitHub 與雲端部署</button>
+      </div>
+    </nav>
+  </header>
+
+  <!-- 全域提示訊息 Toast (取代 alert) -->
+  <div id="toastMsg" class="fixed bottom-5 right-5 z-50 hidden bg-slate-900 text-white text-sm px-4 py-3 rounded-xl shadow-lg border border-slate-700 flex items-center gap-2.5 transition-all duration-300">
+    <span class="w-2.5 h-2.5 rounded-full bg-emerald-400"></span>
+    <span id="toastText">已複製到剪貼簿</span>
+  </div>
+
+  <!-- 搜尋無結果提示 -->
+  <div id="noResultsBanner" class="hidden max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-8">
+    <div class="bg-white border border-sap-border rounded-xl p-8 text-center shadow-sm">
+      <p class="text-slate-600 font-medium">找不到符合「<span id="searchKeywordDisplay" class="text-sap-blue font-bold"></span>」的筆記內容</p>
+      <button onclick="clearSearch()" class="mt-3 text-sm text-sap-blue hover:underline">清除搜尋條件並顯示全部</button>
+    </div>
+  </div>
+
+  <!-- 主要內容容器 -->
+  <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-10">
+
+    <!-- =================================================================== -->
+    <!-- 第一部分：核心觀念與系統環境管理                                       -->
+    <!-- =================================================================== -->
+    <section id="sec-concepts" class="note-section space-y-6">
+      <div class="flex items-center justify-between border-b border-sap-border pb-3">
+        <div>
+          <span class="text-xs font-bold uppercase tracking-wider text-sap-blue">Section 01</span>
+          <h2 class="text-xl sm:text-2xl font-bold text-slate-900">核心觀念與系統環境管理</h2>
+        </div>
+        <span class="text-xs bg-sap-light text-sap-blue font-semibold px-3 py-1 rounded-full border border-blue-200">基礎架構 &amp; T-Code</span>
+      </div>
+
+      <!-- 企業問題解決黃金順序 & 命名空間 -->
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <!-- 卡片 1：黃金順序 -->
+        <div class="searchable-card bg-white rounded-xl border border-sap-border p-5 shadow-sm">
+          <h3 class="text-base font-bold text-slate-800 mb-3 flex items-center gap-2">
+            <span class="w-2 h-5 bg-sap-blue rounded-full"></span>
+            企業問題解決黃金順序（第 11 節核心）
+          </h3>
+          <div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 my-4">
+            <div class="flex-1 bg-emerald-50 border border-emerald-200 rounded-xl p-3.5 text-center">
+              <div class="text-xs font-bold text-emerald-700 mb-1">STEP 1 優先</div>
+              <div class="font-bold text-slate-800 text-sm">後台配置 (SPRO)</div>
+              <p class="text-xs text-slate-600 mt-1">能用標準配置解決絕不改程式</p>
+            </div>
+            <div class="text-slate-400 font-bold text-center">➔</div>
+            <div class="flex-1 bg-amber-50 border border-amber-200 rounded-xl p-3.5 text-center">
+              <div class="text-xs font-bold text-amber-700 mb-1">STEP 2 其次</div>
+              <div class="font-bold text-slate-800 text-sm">系統增強 (Enhancement)</div>
+              <p class="text-xs text-slate-600 mt-1">BAdI / User Exit 擴充標準邏輯</p>
+            </div>
+            <div class="text-slate-400 font-bold text-center">➔</div>
+            <div class="flex-1 bg-blue-50 border border-blue-200 rounded-xl p-3.5 text-center">
+              <div class="text-xs font-bold text-sap-blue mb-1">STEP 3 最後</div>
+              <div class="font-bold text-slate-800 text-sm">客製化開發 (Z / Y)</div>
+              <p class="text-xs text-slate-600 mt-1">非不得已才自建報表與資料表</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- 卡片 2：命名空間與傳輸機制 -->
+        <div class="searchable-card bg-white rounded-xl border border-sap-border p-5 shadow-sm">
+          <h3 class="text-base font-bold text-slate-800 mb-3 flex items-center gap-2">
+            <span class="w-2 h-5 bg-sap-blue rounded-full"></span>
+            命名空間規則與 STMS 傳輸機制
+          </h3>
+          <ul class="space-y-2.5 text-sm text-slate-700">
+            <li class="flex items-start gap-2">
+              <span class="px-2 py-0.5 text-xs font-mono font-bold bg-red-100 text-red-700 rounded mt-0.5">規範</span>
+              <span><strong>Z 或 Y 開頭限制</strong>：所有客戶自建物件（程式、資料表、T-Code、Package）一律必須以 <code class="font-mono bg-slate-100 px-1.5 py-0.5 rounded text-sap-blue font-bold">Z</code> 或 <code class="font-mono bg-slate-100 px-1.5 py-0.5 rounded text-sap-blue font-bold">Y</code> 開頭，不可使用系統保留字元（如 S）。</span>
+            </li>
+            <li class="flex items-start gap-2">
+              <span class="px-2 py-0.5 text-xs font-mono font-bold bg-slate-100 text-slate-700 rounded mt-0.5">$TMP</span>
+              <span><strong>本機測試物件 (Local Object)</strong>：存於 <code class="font-mono text-xs bg-slate-100 px-1 rounded">$TMP</code> 的物件不會產生傳輸請求號，僅限當前開發機測試使用。</span>
+            </li>
+            <li class="flex items-start gap-2">
+              <span class="px-2 py-0.5 text-xs font-mono font-bold bg-blue-100 text-sap-blue rounded mt-0.5">STMS</span>
+              <span><strong>三系統傳輸流程</strong>：透過 <code class="font-mono text-xs bg-slate-100 px-1 rounded">SE21</code> 建立 Package 並綁定 Workbench Request（<code class="font-mono text-xs bg-slate-100 px-1 rounded">SE09</code> 查看），經 <code class="font-mono text-xs bg-slate-100 px-1 rounded">STMS</code> 依序傳輸：<strong>DEV (開發) ➔ QAS (測試) ➔ PRD (正式)</strong>。</span>
+            </li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- 常用核心 T-Code 與快捷指令表 -->
+      <div class="searchable-card bg-white rounded-xl border border-sap-border p-5 shadow-sm">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
+          <h3 class="text-base font-bold text-slate-800 flex items-center gap-2">
+            <span class="w-2 h-5 bg-sap-blue rounded-full"></span>
+            常用核心 T-Code 速查與命令列快捷鍵
+          </h3>
+          <div class="flex flex-wrap gap-1.5 text-xs font-mono">
+            <span class="bg-slate-100 border border-slate-200 px-2 py-1 rounded text-slate-700"><strong>/nXXXX</strong> 當前視窗開啟</span>
+            <span class="bg-slate-100 border border-slate-200 px-2 py-1 rounded text-slate-700"><strong>/oXXXX</strong> 開新視窗</span>
+            <span class="bg-slate-100 border border-slate-200 px-2 py-1 rounded text-slate-700"><strong>/n</strong> 結束當前畫面</span>
+            <span class="bg-slate-100 border border-slate-200 px-2 py-1 rounded text-slate-700"><strong>/nex</strong> 強制登出</span>
+          </div>
+        </div>
+
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse text-sm">
+            <thead>
+              <tr class="bg-slate-50 border-y border-sap-border text-slate-600 text-xs uppercase">
+                <th class="py-2.5 px-3 font-semibold w-36">分類</th>
+                <th class="py-2.5 px-3 font-semibold w-32">T-Code</th>
+                <th class="py-2.5 px-3 font-semibold">功能說明與實戰用途</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100">
+              <tr class="hover:bg-blue-50/40 transition">
+                <td class="py-2.5 px-3 font-medium text-sap-blue">開發與字典</td>
+                <td class="py-2.5 px-3 font-mono font-bold text-slate-900">SE11</td>
+                <td class="py-2.5 px-3 text-slate-600">ABAP 資料字典（建立透明表 Transparent Table、結構、View、Data Element、Domain）</td>
+              </tr>
+              <tr class="hover:bg-blue-50/40 transition">
+                <td class="py-2.5 px-3 font-medium text-sap-blue">開發與字典</td>
+                <td class="py-2.5 px-3 font-mono font-bold text-slate-900">SE38 / SE80</td>
+                <td class="py-2.5 px-3 text-slate-600">ABAP 程式編輯器（SE38）與物件瀏覽器（SE80，最適合管理主程式與 Include 樹狀結構）</td>
+              </tr>
+              <tr class="hover:bg-blue-50/40 transition">
+                <td class="py-2.5 px-3 font-medium text-sap-blue">開發與字典</td>
+                <td class="py-2.5 px-3 font-mono font-bold text-slate-900">SE37 / SE41</td>
+                <td class="py-2.5 px-3 text-slate-600">Function Builder 函數模組與函數群組（SE37）；Menu Painter 自訂 ALV 工具列按鈕狀態（SE41）</td>
+              </tr>
+              <tr class="hover:bg-blue-50/40 transition">
+                <td class="py-2.5 px-3 font-medium text-sap-blue">開發與字典</td>
+                <td class="py-2.5 px-3 font-mono font-bold text-slate-900">SE93 / ABAPDOCU</td>
+                <td class="py-2.5 px-3 text-slate-600">將 Z 程式綁定為自訂交易碼 T-Code（SE93）；官方 ABAP 語法與範例文件庫（ABAPDOCU）</td>
+              </tr>
+              <tr class="hover:bg-blue-50/40 transition">
+                <td class="py-2.5 px-3 font-medium text-emerald-700">資料瀏覽維護</td>
+                <td class="py-2.5 px-3 font-mono font-bold text-slate-900">SE16N / SE16H</td>
+                <td class="py-2.5 px-3 text-slate-600">通用資料表瀏覽器（SE16N）；S/4HANA 進階資料表瀏覽器，支援免寫程式直接做 Outer Join 關聯（SE16H）</td>
+              </tr>
+              <tr class="hover:bg-blue-50/40 transition">
+                <td class="py-2.5 px-3 font-medium text-emerald-700">資料瀏覽維護</td>
+                <td class="py-2.5 px-3 font-mono font-bold text-slate-900">SM30</td>
+                <td class="py-2.5 px-3 text-slate-600">維護自訂資料表內容（前提需於 SE11 產生 Table Maintenance Generator）</td>
+              </tr>
+              <tr class="hover:bg-blue-50/40 transition">
+                <td class="py-2.5 px-3 font-medium text-amber-700">業務單據瀏覽</td>
+                <td class="py-2.5 px-3 font-mono font-bold text-slate-900">VA03 / FB03 / KSB5</td>
+                <td class="py-2.5 px-3 text-slate-600">顯示銷售訂單（VA03）、顯示 FI 會計傳票（FB03，可跳轉至 CO 成本傳票 KSB5）</td>
+              </tr>
+              <tr class="hover:bg-blue-50/40 transition">
+                <td class="py-2.5 px-3 font-medium text-amber-700">業務單據瀏覽</td>
+                <td class="py-2.5 px-3 font-mono font-bold text-slate-900">CO03 / ME23N</td>
+                <td class="py-2.5 px-3 text-slate-600">顯示生產工單（CO03）、顯示採購訂單（ME23N）</td>
+              </tr>
+              <tr class="hover:bg-blue-50/40 transition">
+                <td class="py-2.5 px-3 font-medium text-purple-700">除錯與設定</td>
+                <td class="py-2.5 px-3 font-mono font-bold text-slate-900">ST22 / SU53 / SU3 / SCI</td>
+                <td class="py-2.5 px-3 text-slate-600">ABAP 執行階段錯誤 Dump 分析（ST22）、權限不足檢查（SU53）、個人時區與格式（SU3）、程式碼規範檢查（SCI）</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 第二部分：核心資料表與多表關聯 (SD / MM / FI / CO)                     -->
+    <!-- =================================================================== -->
+    <section id="sec-tables" class="note-section space-y-6">
+      <div class="flex items-center justify-between border-b border-sap-border pb-3">
+        <div>
+          <span class="text-xs font-bold uppercase tracking-wider text-sap-blue">Section 02</span>
+          <h2 class="text-xl sm:text-2xl font-bold text-slate-900">核心資料表與多表關聯（SD / MM / FI / CO）</h2>
+        </div>
+        <span class="text-xs bg-sap-light text-sap-blue font-semibold px-3 py-1 rounded-full border border-blue-200">資料庫架構 &amp; Open SQL</span>
+      </div>
+
+      <!-- 模組資料表分頁切換卡片 -->
+      <div class="searchable-card bg-white rounded-xl border border-sap-border shadow-sm overflow-hidden">
+        <div class="bg-slate-50 border-b border-sap-border px-4 py-3 flex flex-wrap gap-2">
+          <button onclick="switchModuleTab('mod-sd', this)" class="mod-tab active px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold bg-sap-blue text-white transition">SD 銷售與交貨模組</button>
+          <button onclick="switchModuleTab('mod-mm', this)" class="mod-tab px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold text-slate-600 hover:bg-slate-200/70 transition">MM 物料與客戶主檔</button>
+          <button onclick="switchModuleTab('mod-fi', this)" class="mod-tab px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold text-slate-600 hover:bg-slate-200/70 transition">FI/CO 會計傳票與 S/4HANA ACDOCA</button>
+        </div>
+
+        <div class="p-5">
+          <!-- Tab 1: SD 模組 -->
+          <div id="mod-sd" class="mod-content space-y-4">
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div class="border border-slate-200 rounded-xl p-4 bg-slate-50/50">
+                <div class="flex items-center justify-between mb-2">
+                  <span class="font-mono font-bold text-sap-blue text-base">VBAK / VBAP</span>
+                  <span class="text-xs bg-blue-100 text-sap-blue px-2 py-0.5 rounded font-medium">銷售訂單雙檔</span>
+                </div>
+                <ul class="text-sm text-slate-700 space-y-1.5">
+                  <li><strong>VBAK（銷售訂單抬頭）</strong>：<code class="font-mono text-xs bg-white px-1 border rounded">VBELN</code> 訂單號碼、<code class="font-mono text-xs bg-white px-1 border rounded">AUDAT</code> 憑證日期、<code class="font-mono text-xs bg-white px-1 border rounded">KUNNR</code> 售達方客戶。</li>
+                  <li><strong>VBAP（銷售訂單明細）</strong>：<code class="font-mono text-xs bg-white px-1 border rounded">VBELN</code> 訂單號碼、<code class="font-mono text-xs bg-white px-1 border rounded">POSNR</code> 行項目、<code class="font-mono text-xs bg-white px-1 border rounded">MATNR</code> 物料編號、<code class="font-mono text-xs bg-white px-1 border rounded">KWMENG</code> 訂單數量、<code class="font-mono text-xs bg-white px-1 border rounded">VRKME</code> 銷售單位。</li>
+                </ul>
+              </div>
+
+              <div class="border border-slate-200 rounded-xl p-4 bg-slate-50/50">
+                <div class="flex items-center justify-between mb-2">
+                  <span class="font-mono font-bold text-sap-blue text-base">LIKP / LIPS</span>
+                  <span class="text-xs bg-amber-100 text-amber-800 px-2 py-0.5 rounded font-medium">交貨單 (DN) 與回溯關聯</span>
+                </div>
+                <ul class="text-sm text-slate-700 space-y-1.5">
+                  <li><strong>欄位名稱相同但意義不同</strong>：<code class="font-mono text-xs bg-white px-1 border rounded">LIKP-VBELN</code> 與 <code class="font-mono text-xs bg-white px-1 border rounded">LIPS-VBELN</code> 代表的是<strong>交貨單號 (DN)</strong>，而非銷售訂單號！</li>
+                  <li><strong>回溯銷售訂單關鍵欄位</strong>：透過 <code class="font-mono text-xs bg-amber-50 px-1 border border-amber-300 rounded font-bold">LIPS-VGBEL = VBAP-VBELN</code>（參考單號）與 <code class="font-mono text-xs bg-amber-50 px-1 border border-amber-300 rounded font-bold">LIPS-VGPOS = VBAP-POSNR</code>（參考項次）關聯。</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab 2: MM 模組 -->
+          <div id="mod-mm" class="mod-content hidden space-y-4">
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div class="border border-slate-200 rounded-xl p-4 bg-slate-50/50">
+                <div class="flex items-center justify-between mb-2">
+                  <span class="font-mono font-bold text-sap-blue text-base">MARA / MAKT / MARC / MARD</span>
+                  <span class="text-xs bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded font-medium">物料主檔與語系</span>
+                </div>
+                <ul class="text-sm text-slate-700 space-y-1.5">
+                  <li><strong>MARA</strong>：物料基本資料（<code class="font-mono text-xs bg-white px-1 border rounded">MATNR</code> 料號、<code class="font-mono text-xs bg-white px-1 border rounded">MTART</code> 物料類型、<code class="font-mono text-xs bg-white px-1 border rounded">MATKL</code> 物料群組）。</li>
+                  <li><strong>MAKT（物料多語系描述）</strong>：存放 <code class="font-mono text-xs bg-white px-1 border rounded">MAKTX</code> 描述文字，串接時務必加上語系條件 <code class="font-mono text-xs bg-white px-1 border rounded">SPRAS = @sy-langu</code>。</li>
+                  <li><strong>T002 語系代碼對照</strong>：<code class="font-mono text-xs bg-white px-1 border rounded">1</code> = 簡體中文 (ZH)、<code class="font-mono text-xs bg-white px-1 border rounded">E</code> = 英文 (EN)、<code class="font-mono text-xs bg-white px-1 border rounded">M</code> = 繁體中文 (ZF)、<code class="font-mono text-xs bg-white px-1 border rounded">D</code> = 德文 (DE)。</li>
+                </ul>
+              </div>
+
+              <div class="border border-slate-200 rounded-xl p-4 bg-slate-50/50">
+                <div class="flex items-center justify-between mb-2">
+                  <span class="font-mono font-bold text-sap-blue text-base">KNA1 &amp; MATDOC</span>
+                  <span class="text-xs bg-slate-200 text-slate-800 px-2 py-0.5 rounded font-medium">客戶主檔與物料憑證</span>
+                </div>
+                <ul class="text-sm text-slate-700 space-y-1.5">
+                  <li><strong>KNA1（客戶主檔一般資料）</strong>：透過 <code class="font-mono text-xs bg-white px-1 border rounded">KUNNR</code> 關聯取得客戶名稱 <code class="font-mono text-xs bg-white px-1 border rounded">NAME1</code> 與國家 <code class="font-mono text-xs bg-white px-1 border rounded">LAND1</code>。</li>
+                  <li><strong>MATDOC（S/4HANA 物料憑證表）</strong>：取代傳統 MKPF / MSEG 雙檔，集中記錄庫存異動明細。</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab 3: FI/CO 模組 -->
+          <div id="mod-fi" class="mod-content hidden space-y-4">
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div class="border border-slate-200 rounded-xl p-4 bg-slate-50/50">
+                <span class="font-mono font-bold text-sap-blue text-base block mb-2">BKPF / BSEG（傳統雙檔）</span>
+                <p class="text-xs text-slate-600 mb-2">透過 <code class="font-mono bg-white px-1 border rounded">BUKRS</code>（公司代碼）+ <code class="font-mono bg-white px-1 border rounded">BELNR</code>（傳票號）+ <code class="font-mono bg-white px-1 border rounded">GJAHR</code>（年度）關聯：</p>
+                <ul class="text-xs text-slate-700 space-y-1">
+                  <li>• <strong>BKPF</strong>：BUDAT 過帳日期、BLDAT 憑證日期、BLART 文件類型、USNAM 輸入人員。</li>
+                  <li>• <strong>BSEG</strong>：KOART 科目類型、SHKZG 借貸方 (S/H)、DMBTR 金額、KOSTL 成本中心。</li>
+                </ul>
+              </div>
+
+              <div class="border border-blue-200 rounded-xl p-4 bg-blue-50/40">
+                <span class="font-mono font-bold text-sap-blue text-base block mb-2">ACDOCA（S/4HANA 統一總帳）</span>
+                <p class="text-xs text-slate-600 mb-2">Universal Journal 整合 FI 與 CO（約 470~520 個欄位）：</p>
+                <ul class="text-xs text-slate-700 space-y-1">
+                  <li>• <strong>三大幣別金額</strong>：<code class="font-mono bg-white px-1 border rounded">TSL</code> 交易幣別、<code class="font-mono bg-white px-1 border rounded">WSL</code> 憑證幣別、<code class="font-mono bg-white px-1 border rounded">KSL</code> 集團幣別。</li>
+                  <li>• <strong>核心維度</strong>：<code class="font-mono bg-white px-1 border rounded">RACCT</code> 會計科目、<code class="font-mono bg-white px-1 border rounded">RCNTR</code> 成本中心、<code class="font-mono bg-white px-1 border rounded">PRCTR</code> 利潤中心。</li>
+                </ul>
+              </div>
+
+              <div class="border border-slate-200 rounded-xl p-4 bg-slate-50/50">
+                <span class="font-mono font-bold text-sap-blue text-base block mb-2">未清 / 已清索引表</span>
+                <p class="text-xs text-slate-600 mb-2">快速查詢應收、應付與總帳未清/已清項目：</p>
+                <ul class="text-xs text-slate-700 space-y-1.5">
+                  <li>• <strong>總帳科目</strong>：<code class="font-mono bg-white px-1 border rounded">BSIS</code>（未清）/ <code class="font-mono bg-white px-1 border rounded">BSAS</code>（已清）</li>
+                  <li>• <strong>客戶應收</strong>：<code class="font-mono bg-white px-1 border rounded">BSID</code>（未清）/ <code class="font-mono bg-white px-1 border rounded">BSAD</code>（已清）</li>
+                  <li>• <strong>供應商應付</strong>：<code class="font-mono bg-white px-1 border rounded">BSIK</code>（未清）/ <code class="font-mono bg-white px-1 border rounded">BSAK</code>（已清）</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Open SQL 效能與語法黃金原則 -->
+      <div class="searchable-card bg-white rounded-xl border border-sap-border p-5 shadow-sm">
+        <h3 class="text-base font-bold text-slate-800 mb-3 flex items-center gap-2">
+          <span class="w-2 h-5 bg-sap-blue rounded-full"></span>
+          ABAP Open SQL 查詢效能與語法原則
+        </h3>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4 text-sm">
+          <div class="p-3.5 rounded-lg bg-slate-50 border border-slate-200">
+            <div class="font-bold text-slate-800 mb-1">1. 內表整批讀取取代迴圈查詢</div>
+            <p class="text-xs text-slate-600">優先使用 <code class="font-mono text-sap-blue">SELECT ... INTO TABLE @it_tab</code> 搭配 <code class="font-mono text-sap-blue">LOOP AT</code>，避免使用頻繁來回資料庫、效能極差的 <code class="font-mono text-red-600">SELECT ... ENDSELECT</code>。</p>
+          </div>
+          <div class="p-3.5 rounded-lg bg-slate-50 border border-slate-200">
+            <div class="font-bold text-slate-800 mb-1">2. 主檔描述使用 LEFT OUTER JOIN</div>
+            <p class="text-xs text-slate-600">串接 <code class="font-mono">MAKT</code> 或 <code class="font-mono">KNA1</code> 時使用 <code class="font-mono text-sap-blue">LEFT OUTER JOIN</code>，避免某筆物料剛好缺少當前登入語系翻譯時，導致整筆訂單被 <code class="font-mono">INNER JOIN</code> 濾掉。</p>
+          </div>
+          <div class="p-3.5 rounded-lg bg-slate-50 border border-slate-200">
+            <div class="font-bold text-slate-800 mb-1">3. 選擇螢幕 Search Help 綁定</div>
+            <p class="text-xs text-slate-600">宣告 <code class="font-mono text-sap-blue">PARAMETERS p_matnr TYPE mara-matnr.</code> 參照標準資料元素，畫面才會自動帶出 F4 搜尋幫助下拉選單。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 第三部分：實戰專案演進與完整模組化程式碼                               -->
+    <!-- =================================================================== -->
+    <section id="sec-projects" class="note-section space-y-6">
+      <div class="flex items-center justify-between border-b border-sap-border pb-3">
+        <div>
+          <span class="text-xs font-bold uppercase tracking-wider text-sap-blue">Section 03</span>
+          <h2 class="text-xl sm:text-2xl font-bold text-slate-900">實戰專案演進與完整模組化程式碼</h2>
+        </div>
+        <span class="text-xs bg-sap-light text-sap-blue font-semibold px-3 py-1 rounded-full border border-blue-200">可複製生產級程式碼</span>
+      </div>
+
+      <!-- 專案 1：銷售訂單 ALV 三階段演進 -->
+      <div class="searchable-card bg-white rounded-xl border border-sap-border p-5 shadow-sm">
+        <h3 class="text-base font-bold text-slate-800 mb-3 flex items-center gap-2">
+          <span class="w-2 h-5 bg-sap-blue rounded-full"></span>
+          專案 1：銷售訂單 ALV 報表三階段演進
+        </h3>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div class="border border-slate-200 rounded-xl p-4">
+            <span class="text-xs font-mono font-bold text-slate-500">V1 基礎版</span>
+            <h4 class="font-bold text-slate-800 text-sm mt-0.5 mb-2">Z_SALES_ORDER_ALV_REPORT</h4>
+            <p class="text-xs text-slate-600">使用 <code class="font-mono">INNER JOIN</code> 串接 <code class="font-mono">VBAK</code> 與 <code class="font-mono">VBAP</code>，透過 <code class="font-mono">CL_SALV_TABLE=&gt;FACTORY</code> 快速產生標準 ALV 報表。</p>
+          </div>
+          <div class="border border-slate-200 rounded-xl p-4">
+            <span class="text-xs font-mono font-bold text-sap-blue">V2 全中文介面版</span>
+            <h4 class="font-bold text-slate-800 text-sm mt-0.5 mb-2">Z_SALES_ORDER_ALV_REPORT_ZH</h4>
+            <p class="text-xs text-slate-600">使用 <code class="font-mono">SELECTION-SCREEN COMMENT</code> 與 <code class="font-mono">SET_LONG/MEDIUM/SHORT_TEXT</code>，在英文登入環境下強制顯示全繁體中文條件與表頭。</p>
+          </div>
+          <div class="border border-blue-200 bg-blue-50/30 rounded-xl p-4">
+            <span class="text-xs font-mono font-bold text-emerald-700">V3 主檔描述關聯版</span>
+            <h4 class="font-bold text-slate-800 text-sm mt-0.5 mb-2">Z_SALES_ORDER_ALV_REPORT_ZH_3</h4>
+            <p class="text-xs text-slate-600">改用 <code class="font-mono">LEFT OUTER JOIN</code> 關聯客戶主檔 <code class="font-mono">KNA1-NAME1</code> 與物料描述 <code class="font-mono">MAKT-MAKTX</code>（限定 <code class="font-mono">SPRAS = @sy-langu</code>）。</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- 專案 2：ZVA05_511_XLS 完整模組化程式碼檢視器 -->
+      <div class="searchable-card bg-white rounded-xl border border-sap-border shadow-sm overflow-hidden">
+        <div class="p-5 border-b border-sap-border">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <span class="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full">專案 2 ・ 標準 Include 模組化架構</span>
+              <h3 class="text-lg font-bold text-slate-900 mt-1.5">Z Table 管理與 Excel 批次匯入系統 (<code class="font-mono text-sap-blue">ZVA05_511_XLS</code>)</h3>
+            </div>
+            <button onclick="copyActiveCode()" class="self-start sm:self-center bg-slate-800 hover:bg-slate-700 text-white text-xs font-medium px-3.5 py-2 rounded-lg flex items-center gap-1.5 transition shadow-sm">
+              <svg class="w-4 h-4 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 5H6a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2v-1M8 5a2 2 0 002 2h2a2 2 0 002-2M8 5a2 2 0 012-2h2a2 2 0 012 2m0 0h2a2 2 0 012 2v3m2 4H10m0 0l3-3m-3 3l3 3"></path>
+              </svg>
+              <span>複製當前檔案程式碼</span>
+            </button>
+          </div>
+          <p class="text-xs sm:text-sm text-slate-600 mt-2">
+            讀取資料庫自建表 <code class="font-mono bg-slate-100 px-1 rounded">ZVA05_511</code>（欄位：<code class="font-mono">VBELN</code>、<code class="font-mono">MATNR</code>、<code class="font-mono">KWMENG</code>、<code class="font-mono">VRKME</code>），支援挑選本機 <code class="font-mono">.xlsx</code> 自動補前導零並批次寫入資料庫。
+          </p>
+        </div>
+
+        <!-- 程式碼檔案切換頁籤 -->
+        <div class="bg-slate-900 px-4 pt-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-700">
+          <div class="flex flex-wrap gap-1">
+            <button onclick="switchCodeTab('code-main', this)" class="code-tab active px-3.5 py-2 rounded-t-lg text-xs font-mono font-semibold bg-slate-800 text-white border-t border-x border-slate-600">
+              1. ZVA05_511_XLS (主程式 Type 1)
+            </button>
+            <button onclick="switchCodeTab('code-top', this)" class="code-tab px-3.5 py-2 rounded-t-lg text-xs font-mono font-semibold text-slate-400 hover:text-white transition">
+              2. ZVA05_511_XLS_TOP (宣告檔 Type I)
+            </button>
+            <button onclick="switchCodeTab('code-f01', this)" class="code-tab px-3.5 py-2 rounded-t-lg text-xs font-mono font-semibold text-slate-400 hover:text-white transition">
+              3. ZVA05_511_XLS_F01 (子程式檔 Type I)
+            </button>
+          </div>
+          <span class="text-[11px] text-slate-400 pb-2 hidden sm:inline">提示：上傳 GitHub 請加上 .abap 副檔名</span>
+        </div>
+
+        <!-- 程式碼顯示區塊 -->
+        <div class="bg-[#1E1E1E] text-slate-100 p-4 sm:p-5 overflow-x-auto text-xs sm:text-sm font-mono leading-relaxed max-h-[520px] overflow-y-auto">
+          <!-- 檔案 1：主程式 -->
+          <pre id="code-main" class="code-block"><code>REPORT zva05_511_xls.
+
+* ---------------------------------------------------------------------*
+* 引入模組化 Include 檔案
+* ---------------------------------------------------------------------*
+INCLUDE zva05_511_xls_top.  " 全域型態與變數宣告
+INCLUDE zva05_511_xls_f01.  " 所有副程式 (FORM) 實作
+
+* ---------------------------------------------------------------------*
+* 主程式執行流程 (Main Process)
+* ---------------------------------------------------------------------*
+START-OF-SELECTION.
+  PERFORM frm_load_db_data.     " 1. 讀取 ZVA05_511 最新資料
+  PERFORM frm_build_fieldcat.   " 2. 建立 ALV 欄位目錄與版面設定
+  PERFORM frm_display_alv.      " 3. 顯示 ALV 報表</code></pre>
+
+          <!-- 檔案 2：TOP 宣告檔 -->
+          <pre id="code-top" class="code-block hidden"><code>*&amp;---------------------------------------------------------------------*
+*&amp; Include          ZVA05_511_XLS_TOP
+*&amp;---------------------------------------------------------------------*
+
+TYPE-POOLS: slis.
+
+* 定義與 ZVA05_511 及 Excel 完全對應的結構
+TYPES: BEGIN OF ty_data,
+         vbeln  TYPE zva05_511-vbeln,   " A欄: 銷售文件
+         matnr  TYPE zva05_511-matnr,   " B欄: 物料
+         kwmeng TYPE zva05_511-kwmeng,  " C欄: 訂單數量
+         vrkme  TYPE zva05_511-vrkme,   " D欄: 銷售單位
+       END OF ty_data.
+
+* 全域內表與結構變數
+DATA: gt_display  TYPE TABLE OF ty_data,
+      gt_fieldcat TYPE slis_t_fieldcat_alv,
+      gs_fieldcat TYPE slis_fieldcat_alv,
+      gs_layout   TYPE slis_layout_alv.</code></pre>
+
+          <!-- 檔案 3：F01 子程式檔 -->
+          <pre id="code-f01" class="code-block hidden"><code>*&amp;---------------------------------------------------------------------*
+*&amp; Include          ZVA05_511_XLS_F01
+*&amp;---------------------------------------------------------------------*
+
+*&amp;---------------------------------------------------------------------*
+*&amp; Form FRM_LOAD_DB_DATA (從 ZVA05_511 讀取最新資料)
+*&amp;---------------------------------------------------------------------*
+FORM frm_load_db_data.
+  SELECT vbeln,
+         matnr,
+         kwmeng,
+         vrkme
+    FROM zva05_511
+    INTO TABLE @gt_display
+    ORDER BY vbeln ASCENDING.
+ENDFORM.
+
+*&amp;---------------------------------------------------------------------*
+*&amp; Form FRM_BUILD_FIELDCAT (建立 ALV 欄位目錄與版面設定)
+*&amp;---------------------------------------------------------------------*
+FORM frm_build_fieldcat.
+  CLEAR gt_fieldcat.
+
+  PERFORM frm_add_field USING 'VBELN'  '銷售文件'.
+  PERFORM frm_add_field USING 'MATNR'  '物料'.
+  PERFORM frm_add_field USING 'KWMENG' '訂單數量'.
+  PERFORM frm_add_field USING 'VRKME'  '銷售單位'.
+
+  gs_layout-colwidth_optimize = 'X'.
+  gs_layout-zebra             = 'X'.
+ENDFORM.
+
+*&amp;---------------------------------------------------------------------*
+*&amp; Form FRM_ADD_FIELD (共用小模組：快速加入單一 ALV 欄位)
+*&amp;---------------------------------------------------------------------*
+FORM frm_add_field USING pv_fname TYPE slis_fieldname
+                         pv_text  TYPE dd03p-scrtext_l.
+  CLEAR gs_fieldcat.
+  gs_fieldcat-fieldname = pv_fname.
+  gs_fieldcat-seltext_l = pv_text.
+  APPEND gs_fieldcat TO gt_fieldcat.
+ENDFORM.
+
+*&amp;---------------------------------------------------------------------*
+*&amp; Form FRM_DISPLAY_ALV (顯示傳統 Grid ALV)
+*&amp;---------------------------------------------------------------------*
+FORM frm_display_alv.
+  CALL FUNCTION 'REUSE_ALV_GRID_DISPLAY'
+    EXPORTING
+      i_callback_program       = sy-repid
+      i_callback_pf_status_set = 'FRM_SET_PF_STATUS'
+      i_callback_user_command  = 'FRM_USER_COMMAND'
+      is_layout                = gs_layout
+      it_fieldcat              = gt_fieldcat
+    TABLES
+      t_outtab                 = gt_display
+    EXCEPTIONS
+      program_error            = 1
+      OTHERS                   = 2.
+ENDFORM.
+
+*&amp;---------------------------------------------------------------------*
+*&amp; Form FRM_SET_PF_STATUS (設定工具列狀態)
+*&amp;---------------------------------------------------------------------*
+FORM frm_set_pf_status USING rt_extab TYPE slis_t_extab.
+  " 若已在 SE41 將 SAPLKKBL~STANDARD_FULLSCREEN 複製到 ZVA05_511_XLS 並加入 IMPORT_XL 按鈕，請改為 'ZSTANDARD'
+  SET PF-STATUS 'STANDARD_FULLSCREEN' OF PROGRAM 'SAPLKKBL' EXCLUDING rt_extab.
+ENDFORM.
+
+*&amp;---------------------------------------------------------------------*
+*&amp; Form FRM_USER_COMMAND (處理使用者點擊事件)
+*&amp;---------------------------------------------------------------------*
+FORM frm_user_command USING r_ucomm     LIKE sy-ucomm
+                            rs_selfield TYPE slis_selfield.
+  CASE r_ucomm.
+    WHEN 'IMPORT_XL' OR '&amp;IC1'.
+      PERFORM frm_process_excel_import.
+      PERFORM frm_load_db_data.
+      rs_selfield-refresh = 'X'.
+  ENDCASE.
+ENDFORM.
+
+*&amp;---------------------------------------------------------------------*
+*&amp; Form FRM_PROCESS_EXCEL_IMPORT (Excel 匯入主控流程)
+*&amp;---------------------------------------------------------------------*
+FORM frm_process_excel_import.
+  DATA: lv_filename TYPE rlgrap-filename,
+        lt_db_save  TYPE TABLE OF zva05_511.
+
+  " 步驟 1: 挑選本機 Excel 檔案
+  PERFORM frm_select_excel_file CHANGING lv_filename.
+  CHECK lv_filename IS NOT INITIAL.
+
+  " 步驟 2: 讀取 Excel 並轉換成 ZVA05_511 內表格式
+  PERFORM frm_parse_excel_to_itab USING    lv_filename
+                                  CHANGING lt_db_save.
+  CHECK lt_db_save IS NOT INITIAL.
+
+  " 步驟 3: 寫入資料庫表 ZVA05_511
+  PERFORM frm_save_to_database USING lt_db_save.
+ENDFORM.
+
+*&amp;---------------------------------------------------------------------*
+*&amp; Form FRM_SELECT_EXCEL_FILE (模組1：跳出視窗挑選檔案)
+*&amp;---------------------------------------------------------------------*
+FORM frm_select_excel_file CHANGING cv_filename TYPE rlgrap-filename.
+  DATA: lt_file_table TYPE filetable,
+        ls_file_table TYPE file_table,
+        lv_rc         TYPE i.
+
+  CLEAR cv_filename.
+
+  cl_gui_frontend_services=&gt;file_open_dialog(
+    EXPORTING
+      window_title            = '請選擇要匯入的 Excel 檔案'
+      default_extension       = 'xlsx'
+      file_filter             = 'Excel 檔案 (*.xlsx;*.xls)|*.xlsx;*.xls|所有檔案 (*.*)|*.*'
+    CHANGING
+      file_table              = lt_file_table
+      rc                      = lv_rc
+    EXCEPTIONS
+      file_open_dialog_failed = 1
+      cntl_error              = 2
+      error_no_gui            = 3
+      not_supported_by_gui    = 4
+      OTHERS                  = 5 ).
+
+  IF sy-subrc = 0 AND lv_rc &gt; 0.
+    READ TABLE lt_file_table INTO ls_file_table INDEX 1.
+    cv_filename = ls_file_table-filename.
+  ENDIF.
+ENDFORM.
+
+*&amp;---------------------------------------------------------------------*
+*&amp; Form FRM_PARSE_EXCEL_TO_ITAB (模組2：解析 Excel 欄位並整理格式)
+*&amp;---------------------------------------------------------------------*
+FORM frm_parse_excel_to_itab USING    pv_filename TYPE rlgrap-filename
+                             CHANGING ct_db_save  TYPE STANDARD TABLE.
+  DATA: lt_excel   TYPE TABLE OF alsmex_tabline,
+        ls_excel   TYPE alsmex_tabline,
+        ls_db_save TYPE zva05_511.
+
+  CLEAR ct_db_save.
+
+  CALL FUNCTION 'ALSM_EXCEL_TO_INTERNAL_TABLE'
+    EXPORTING
+      filename                = pv_filename
+      i_begin_col             = 1
+      i_begin_row             = 2
+      i_end_col               = 4
+      i_end_row               = 9999
+    TABLES
+      intern                  = lt_excel
+    EXCEPTIONS
+      inconsistent_parameters = 1
+      upload_ole              = 2
+      OTHERS                  = 3.
+
+  IF sy-subrc &lt;&gt; 0.
+    MESSAGE '讀取 Excel 失敗，請確認檔案已關閉且本機已安裝 Excel' TYPE 'E'.
+    RETURN.
+  ENDIF.
+
+  IF lt_excel IS INITIAL.
+    MESSAGE 'Excel 中沒有可匯入的資料' TYPE 'I'.
+    RETURN.
+  ENDIF.
+
+  SORT lt_excel BY row col.
+
+  LOOP AT lt_excel INTO ls_excel.
+    CASE ls_excel-col.
+      WHEN 1.
+        ls_db_save-vbeln = ls_excel-value.
+        CALL FUNCTION 'CONVERSION_EXIT_ALPHA_INPUT'
+          EXPORTING
+            input  = ls_db_save-vbeln
+          IMPORTING
+            output = ls_db_save-vbeln.
+      WHEN 2.
+        ls_db_save-matnr = ls_excel-value.
+        TRANSLATE ls_db_save-matnr TO UPPER CASE.
+      WHEN 3.
+        ls_db_save-kwmeng = ls_excel-value.
+      WHEN 4.
+        ls_db_save-vrkme = ls_excel-value.
+        TRANSLATE ls_db_save-vrkme TO UPPER CASE.
+    ENDCASE.
+
+    AT END OF row.
+      IF ls_db_save-vbeln IS NOT INITIAL.
+        APPEND ls_db_save TO ct_db_save.
+      ENDIF.
+      CLEAR ls_db_save.
+    ENDAT.
+  ENDLOOP.
+ENDFORM.
+
+*&amp;---------------------------------------------------------------------*
+*&amp; Form FRM_SAVE_TO_DATABASE (模組3：寫入資料庫並提交)
+*&amp;---------------------------------------------------------------------*
+FORM frm_save_to_database USING pt_db_save TYPE STANDARD TABLE.
+  MODIFY zva05_511 FROM TABLE pt_db_save.
+  IF sy-subrc = 0.
+    COMMIT WORK AND WAIT.
+    MESSAGE |成功匯入 { lines( pt_db_save ) } 筆資料至 ZVA05_511！| TYPE 'S'.
+  ELSE.
+    ROLLBACK WORK.
+    MESSAGE '寫入資料庫 ZVA05_511 失敗' TYPE 'E'.
+  ENDIF.
+ENDFORM.</code></pre>
+        </div>
+
+        <!-- SE41 工具列按鈕設定指引 -->
+        <div class="bg-blue-50/70 p-4 border-t border-sap-border text-xs sm:text-sm text-slate-700">
+          <strong class="text-sap-blue">SE41 自訂工具列「匯入 Excel」按鈕設定步驟：</strong>
+          輸入 <code class="font-mono bg-white px-1.5 py-0.5 border rounded">/nSE41</code> ➔ 選擇 <em>User Interface → Copy</em> ➔ 將程式 <code class="font-mono bg-white px-1 border rounded">SAPLKKBL</code> 的狀態 <code class="font-mono bg-white px-1 border rounded">STANDARD_FULLSCREEN</code> 複製到程式 <code class="font-mono bg-white px-1 border rounded">ZVA05_511_XLS</code> 的狀態 <code class="font-mono bg-white px-1 border rounded">ZSTANDARD</code> ➔ 在 Application Toolbar 加入代碼 <code class="font-mono bg-white px-1 border rounded font-bold">IMPORT_XL</code>（文字「匯入 Excel」、圖示 <code class="font-mono">ICON_IMPORT</code>）並啟用，最後將程式中 <code class="font-mono">SET PF-STATUS</code> 改為 <code class="font-mono">'ZSTANDARD'</code> 即可。
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 第四部分：實戰踩坑與除錯 SOP 總整理                                    -->
+    <!-- =================================================================== -->
+    <section id="sec-sop" class="note-section space-y-6">
+      <div class="flex items-center justify-between border-b border-sap-border pb-3">
+        <div>
+          <span class="text-xs font-bold uppercase tracking-wider text-sap-blue">Section 04</span>
+          <h2 class="text-xl sm:text-2xl font-bold text-slate-900">實戰踩坑與除錯 SOP 總整理</h2>
+        </div>
+        <span class="text-xs bg-red-50 text-red-700 font-semibold px-3 py-1 rounded-full border border-red-200">5 大高頻問題解法</span>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+        <!-- SOP 1 -->
+        <div class="searchable-card bg-white rounded-xl border border-sap-border p-5 shadow-sm hover:border-sap-blue/50 transition">
+          <div class="flex items-center gap-2 mb-2">
+            <span class="px-2 py-0.5 text-xs font-bold bg-red-100 text-red-700 rounded">SOP #01</span>
+            <h3 class="font-bold text-slate-800 text-sm">SE93 命名空間錯誤</h3>
+          </div>
+          <p class="text-xs font-mono bg-slate-100 text-red-700 p-2 rounded mb-2">Test objects cannot be created in foreign namespaces</p>
+          <p class="text-xs sm:text-sm text-slate-600"><strong>原因與解法</strong>：建立自訂 T-Code 時使用了 <code class="font-mono">S</code> 等 SAP 保留字首（如 SSO511）。所有自建交易碼必須以 <strong>Z 或 Y 開頭</strong>（例如 <code class="font-mono text-sap-blue font-bold">ZSO511</code>）。</p>
+        </div>
+
+        <!-- SOP 2 -->
+        <div class="searchable-card bg-white rounded-xl border border-sap-border p-5 shadow-sm hover:border-sap-blue/50 transition">
+          <div class="flex items-center gap-2 mb-2">
+            <span class="px-2 py-0.5 text-xs font-bold bg-red-100 text-red-700 rounded">SOP #02</span>
+            <h3 class="font-bold text-slate-800 text-sm">SM30 維護對話框未定義</h3>
+          </div>
+          <p class="text-xs font-mono bg-slate-100 text-red-700 p-2 rounded mb-2">The maintenance dialog for ZVA05_511 is incomplete or not defined</p>
+          <p class="text-xs sm:text-sm text-slate-600"><strong>原因與解法</strong>：若要執行報表，應在命令列輸入 <code class="font-mono">/nZVA05_511</code> 而非進 SM30；若要在 SM30 維護 Z Table，需先至 <code class="font-mono">SE11</code> 勾選 <em>Display/Maintenance Allowed</em> 並啟用資料表，再進入 <em>Utilities → Table Maintenance Generator</em> 設定權限群組 <code class="font-mono">&amp;NC&amp;</code>、Function Group 與 <code class="font-mono">one step</code> 畫面。</p>
+        </div>
+
+        <!-- SOP 3 -->
+        <div class="searchable-card bg-white rounded-xl border border-sap-border p-5 shadow-sm hover:border-sap-blue/50 transition">
+          <div class="flex items-center gap-2 mb-2">
+            <span class="px-2 py-0.5 text-xs font-bold bg-red-100 text-red-700 rounded">SOP #03</span>
+            <h3 class="font-bold text-slate-800 text-sm">SALV 全螢幕自訂按鈕 Short Dump</h3>
+          </div>
+          <p class="text-xs font-mono bg-slate-100 text-red-700 p-2 rounded mb-2">Runtime Error: CX_SALV_METHOD_NOT_SUPPORTED</p>
+          <p class="text-xs sm:text-sm text-slate-600"><strong>原因與解法</strong>：<code class="font-mono">CL_SALV_TABLE</code> 在全螢幕預設模式下不支援呼叫 <code class="font-mono">add_function()</code> 插入自訂按鈕（僅支援 Custom Container）。改用傳統 <code class="font-mono text-sap-blue font-bold">REUSE_ALV_GRID_DISPLAY</code> 搭配 <code class="font-mono">SE41</code> 工具列按鈕即可穩定運作。</p>
+        </div>
+
+        <!-- SOP 4 -->
+        <div class="searchable-card bg-white rounded-xl border border-sap-border p-5 shadow-sm hover:border-sap-blue/50 transition">
+          <div class="flex items-center gap-2 mb-2">
+            <span class="px-2 py-0.5 text-xs font-bold bg-red-100 text-red-700 rounded">SOP #04</span>
+            <h3 class="font-bold text-slate-800 text-sm">Excel 解析方法相容性與 MANDT 欄位</h3>
+          </div>
+          <p class="text-xs font-mono bg-slate-100 text-red-700 p-2 rounded mb-2">GET_WORKSHEET_ITAB does not exist / No component MANDT</p>
+          <p class="text-xs sm:text-sm text-slate-600"><strong>原因與解法</strong>：部分系統版本缺少 <code class="font-mono">CL_FDT_XL_SPREADSHEET~GET_WORKSHEET_ITAB</code>，改用 <code class="font-mono text-sap-blue font-bold">ALSM_EXCEL_TO_INTERNAL_TABLE</code> 相容性最高（匯入前需先關閉 Excel 檔案）。寫入 Z Table 前須檢查 SE11 是否有建 <code class="font-mono">MANDT</code> 欄位。</p>
+        </div>
+
+        <!-- SOP 5 (跨兩欄) -->
+        <div class="searchable-card md:col-span-2 bg-white rounded-xl border border-sap-border p-5 shadow-sm hover:border-sap-blue/50 transition">
+          <div class="flex items-center gap-2 mb-2">
+            <span class="px-2 py-0.5 text-xs font-bold bg-red-100 text-red-700 rounded">SOP #05</span>
+            <h3 class="font-bold text-slate-800 text-sm">模組化 Include 檔案建立與一併啟用規範</h3>
+          </div>
+          <p class="text-xs font-mono bg-slate-100 text-red-700 p-2 rounded mb-2">The REPORT/PROGRAM statement is missing, or the program type is INCLUDE / Field "GT_DISPLAY" is unknown</p>
+          <p class="text-xs sm:text-sm text-slate-600"><strong>原因與解法</strong>：(1) 主程式、<code class="font-mono">_TOP</code>、<code class="font-mono">_F01</code> 必須分成 <strong>3 個獨立檔案</strong>，不可全貼在同一視窗；(2) Include 檔案在 SE38 Attributes 的 Type 必須設為 <code class="font-mono text-sap-blue font-bold">I (INCLUDE program)</code>；(3) 最後必須在主程式按 <code class="font-mono">Ctrl + F3</code>（或於 <code class="font-mono">SE80</code> 對最上層主程式按右鍵 Activate），<strong>全選 3 個物件一併啟用</strong>。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 第五部分：技術作品集與 GitHub / Cloudflare 部署流程                    -->
+    <!-- =================================================================== -->
+    <section id="sec-deploy" class="note-section space-y-6">
+      <div class="flex items-center justify-between border-b border-sap-border pb-3">
+        <div>
+          <span class="text-xs font-bold uppercase tracking-wider text-sap-blue">Section 05</span>
+          <h2 class="text-xl sm:text-2xl font-bold text-slate-900">技術作品集與 GitHub / Cloudflare 部署流程</h2>
+        </div>
+        <span class="text-xs bg-slate-200 text-slate-800 font-semibold px-3 py-1 rounded-full">雲端作品集管理</span>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <div class="searchable-card bg-white rounded-xl border border-sap-border p-5 shadow-sm">
+          <h3 class="text-base font-bold text-slate-800 mb-3 flex items-center gap-2">
+            <span class="w-2 h-5 bg-sap-blue rounded-full"></span>
+            1. GitHub 儲存庫上傳 ABAP 模組化原始碼
+          </h3>
+          <p class="text-sm text-slate-600 mb-3">在 GitHub 建立儲存庫（如 <code class="font-mono text-sap-blue">zva05_511_xls</code>）時，請透過 <em>Add file → Create new file</em> 分別建立 3 個檔案，並務必加上 <strong><code class="font-mono">.abap</code></strong> 副檔名以啟用語法高亮：</p>
+          <ul class="space-y-1.5 text-xs sm:text-sm font-mono bg-slate-50 p-3.5 rounded-lg border border-slate-200 text-slate-800">
+            <li>📄 <strong>zva05_511_xls.abap</strong> <span class="font-sans text-slate-500 text-xs">（主程式流程）</span></li>
+            <li>📄 <strong>zva05_511_xls_top.abap</strong> <span class="font-sans text-slate-500 text-xs">（全域型態與變數宣告）</span></li>
+            <li>📄 <strong>zva05_511_xls_f01.abap</strong> <span class="font-sans text-slate-500 text-xs">（子程式與 Excel 匯入邏輯）</span></li>
+          </ul>
+        </div>
+
+        <div class="searchable-card bg-white rounded-xl border border-sap-border p-5 shadow-sm">
+          <h3 class="text-base font-bold text-slate-800 mb-3 flex items-center gap-2">
+            <span class="w-2 h-5 bg-sap-blue rounded-full"></span>
+            2. 靜態學習筆記網頁免費託管（GitHub Pages / Cloudflare）
+          </h3>
+          <ol class="list-decimal list-inside space-y-2 text-sm text-slate-700">
+            <li>點擊本頁右上角的 <strong>「下載 index.html」</strong> 按鈕，取得完整單頁原始碼。</li>
+            <li>將 <code class="font-mono bg-slate-100 px-1.5 py-0.5 rounded text-xs">index.html</code> 上傳至你的 GitHub 學習筆記儲存庫根目錄（<code class="font-mono text-xs">main</code> 分支）。</li>
+            <li>前往儲存庫 <strong>Settings → Pages</strong>，選擇 <code class="font-mono text-xs">Deploy from a branch (main / root)</code> 儲存，即可獲得免費公開網址（或連動 Cloudflare Pages 自動部署）。</li>
+          </ol>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- 頁尾 -->
+  <footer class="bg-white border-t border-sap-border mt-12 py-6">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
+      <p>SAP ABAP for S/4HANA 開發與實戰統整學習筆記</p>
+      <p>涵蓋核心資料表、ALV 報表、ZVA05_511_XLS 模組化匯入與除錯 SOP</p>
+    </div>
+  </footer>
+
+  <!-- 互動功能 JavaScript -->
+  <script>
+    // 當前啟用的程式碼分頁 ID
+    let activeCodeId = 'code-main';
+
+    // 1. 顯示提示 Toast 訊息
+    function showToast(message) {
+      const toast = document.getElementById('toastMsg');
+      const toastText = document.getElementById('toastText');
+      toastText.textContent = message;
+      toast.classList.remove('hidden');
+      clearTimeout(window.toastTimer);
+      window.toastTimer = setTimeout(() => {
+        toast.classList.add('hidden');
+      }, 2800);
+    }
+
+    // 2. 分類頁籤篩選功能
+    function filterCategory(sectionId, btnElement) {
+      // 更新按鈕樣式
+      document.querySelectorAll('.cat-btn').forEach(btn => {
+        btn.classList.remove('bg-sap-blue', 'text-white');
+        btn.classList.add('hover:bg-slate-100');
+      });
+      btnElement.classList.add('bg-sap-blue', 'text-white');
+      btnElement.classList.remove('hover:bg-slate-100');
+
+      // 清除搜尋框狀態並顯示對應區塊
+      const searchInput = document.getElementById('searchInput');
+      if (searchInput.value.trim() !== '') {
+        searchInput.value = '';
+        document.getElementById('clearSearchBtn').classList.add('hidden');
+        document.getElementById('noResultsBanner').classList.add('hidden');
+        document.querySelectorAll('.searchable-card').forEach(c => c.classList.remove('hidden'));
+      }
+
+      const sections = document.querySelectorAll('.note-section');
+      sections.forEach(sec => {
+        if (sectionId === 'all' || sec.id === sectionId) {
+          sec.classList.remove('hidden');
+        } else {
+          sec.classList.add('hidden');
+        }
+      });
+    }
+
+    // 3. 即時關鍵字搜尋功能
+    const searchInput = document.getElementById('searchInput');
+    const clearSearchBtn = document.getElementById('clearSearchBtn');
+    const noResultsBanner = document.getElementById('noResultsBanner');
+    const searchKeywordDisplay = document.getElementById('searchKeywordDisplay');
+
+    searchInput.addEventListener('input', function () {
+      const keyword = this.value.trim().toLowerCase();
+      if (keyword.length > 0) {
+        clearSearchBtn.classList.remove('hidden');
+      } else {
+        clearSearchBtn.classList.add('hidden');
+      }
+
+      // 切換回「全部總覽」按鈕外觀
+      document.querySelectorAll('.cat-btn').forEach((btn, idx) => {
+        if (idx === 0) {
+          btn.classList.add('bg-sap-blue', 'text-white');
+        } else {
+          btn.classList.remove('bg-sap-blue', 'text-white');
+        }
+      });
+
+      let totalMatchedCards = 0;
+      const sections = document.querySelectorAll('.note-section');
+
+      sections.forEach(sec => {
+        const cards = sec.querySelectorAll('.searchable-card');
+        let secMatched = 0;
+
+        cards.forEach(card => {
+          const text = card.innerText.toLowerCase();
+          if (keyword === '' || text.includes(keyword)) {
+            card.classList.remove('hidden');
+            secMatched++;
+            totalMatchedCards++;
+          } else {
+            card.classList.add('hidden');
+          }
+        });
+
+        if (secMatched > 0 || keyword === '') {
+          sec.classList.remove('hidden');
+        } else {
+          sec.classList.add('hidden');
+        }
+      });
+
+      if (keyword !== '' && totalMatchedCards === 0) {
+        searchKeywordDisplay.textContent = this.value.trim();
+        noResultsBanner.classList.remove('hidden');
+      } else {
+        noResultsBanner.classList.add('hidden');
+      }
+    });
+
+    function clearSearch() {
+      searchInput.value = '';
+      clearSearchBtn.classList.add('hidden');
+      noResultsBanner.classList.add('hidden');
+      document.querySelectorAll('.note-section').forEach(s => s.classList.remove('hidden'));
+      document.querySelectorAll('.searchable-card').forEach(c => c.classList.remove('hidden'));
+    }
+
+    // 4. 模組資料表分頁切換 (SD / MM / FI-CO)
+    function switchModuleTab(tabId, btnElement) {
+      document.querySelectorAll('.mod-tab').forEach(btn => {
+        btn.classList.remove('bg-sap-blue', 'text-white');
+        btn.classList.add('text-slate-600', 'hover:bg-slate-200/70');
+      });
+      btnElement.classList.add('bg-sap-blue', 'text-white');
+      btnElement.classList.remove('text-slate-600', 'hover:bg-slate-200/70');
+
+      document.querySelectorAll('.mod-content').forEach(content => {
+        if (content.id === tabId) {
+          content.classList.remove('hidden');
+        } else {
+          content.classList.add('hidden');
+        }
+      });
+    }
+
+    // 5. 模組化程式碼檔案頁籤切換 (主程式 / TOP / F01)
+    function switchCodeTab(codeId, btnElement) {
+      activeCodeId = codeId;
+      document.querySelectorAll('.code-tab').forEach(btn => {
+        btn.classList.remove('bg-slate-800', 'text-white', 'border-t', 'border-x', 'border-slate-600');
+        btn.classList.add('text-slate-400');
+      });
+      btnElement.classList.add('bg-slate-800', 'text-white', 'border-t', 'border-x', 'border-slate-600');
+      btnElement.classList.remove('text-slate-400');
+
+      document.querySelectorAll('.code-block').forEach(block => {
+        if (block.id === codeId) {
+          block.classList.remove('hidden');
+        } else {
+          block.classList.add('hidden');
+        }
+      });
+    }
+
+    // 6. 一鍵複製當前程式碼 (使用 execCommand 相容 iframe 環境)
+    function copyActiveCode() {
+      const codeElement = document.getElementById(activeCodeId);
+      if (!codeElement) return;
+
+      const textToCopy = codeElement.innerText;
+      const tempTextArea = document.createElement('textarea');
+      tempTextArea.value = textToCopy;
+      tempTextArea.style.position = 'fixed';
+      tempTextArea.style.left = '-9999px';
+      document.body.appendChild(tempTextArea);
+      tempTextArea.select();
+
+      try {
+        document.execCommand('copy');
+        const fileNames = {
+          'code-main': 'ZVA05_511_XLS (主程式)',
+          'code-top': 'ZVA05_511_XLS_TOP (宣告檔)',
+          'code-f01': 'ZVA05_511_XLS_F01 (子程式檔)'
+        };
+        showToast(`已成功複製 ${fileNames[activeCodeId]} 程式碼！`);
+      } catch (err) {
+        showToast('複製失敗，請手動選取程式碼複製');
+      } finally {
+        document.body.removeChild(tempTextArea);
+      }
+    }
+
+    // 7. 下載完整單頁 index.html 檔案
+    function downloadSelfHTML() {
+      const htmlContent = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+      const blob = new Blob([htmlContent], { type: 'text/html;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'index.html';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      showToast('已開始下載 index.html，可直接上傳至 GitHub Pages！');
+    }
+  </script>
+
+</body></html>
